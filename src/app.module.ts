@@ -10,6 +10,7 @@ import { configuration } from './config/configuration.js';
 import { validateEnvironment } from './config/environment.validation.js';
 import { PrismaModule } from './infrastructure/database/prisma.module.js';
 import { buildLoggerParams } from './infrastructure/logging/logger.config.js';
+import { AuthModule } from './modules/auth/auth.module.js';
 import { HealthModule } from './modules/health/health.module.js';
 
 const nodeEnvironment = process.env.NODE_ENV ?? 'development';
@@ -31,6 +32,7 @@ const nodeEnvironment = process.env.NODE_ENV ?? 'development';
     }),
     PrismaModule,
     HealthModule,
+    AuthModule,
   ],
   providers: [
     RateLimitService,

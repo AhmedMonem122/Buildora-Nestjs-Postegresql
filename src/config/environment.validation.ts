@@ -99,6 +99,31 @@ export class EnvironmentVariables {
   @IsInt()
   @Min(1)
   RATE_LIMIT_MAX: number = 100;
+
+  /** Registration creates a verification token with this lifetime. */
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  AUTH_EMAIL_VERIFICATION_TTL_HOURS: number = 24;
+
+  /** Argon2id memory cost in KiB (§15). */
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  ARGON2_MEMORY_KIB: number = 19_456;
+
+  /** Argon2id pass count (§15). */
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  ARGON2_TIME_COST: number = 2;
+
+  /** Argon2id parallelism (§15). */
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(255)
+  ARGON2_PARALLELISM: number = 1;
 }
 
 function flattenValidationErrors(errors: ValidationError[], parent = ''): string[] {

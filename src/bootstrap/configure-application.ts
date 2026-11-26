@@ -1,11 +1,13 @@
-import { ValidationPipe } from '@nestjs/common';
+import { BadRequestException, ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import type { ValidationError } from 'class-validator';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import type { RequestHandler } from 'express';
 import helmet from 'helmet';
 import type { HelmetOptions } from 'helmet';
 import { Logger } from 'nestjs-pino';
 import { REQUEST_ID_HEADER } from '../common/constants/app.constants.js';
+import { ERROR_CODES } from '../common/constants/error-codes.js';
 import { requestIdMiddleware } from '../common/middleware/request-id.middleware.js';
 import type { ApplicationConfig, HttpConfig } from '../config/configuration.js';
 import { setupSwagger } from './swagger.js';
@@ -22,6 +24,32 @@ export interface ApplicationBootstrapOptions {
  * the factory shape keeps the build stable across both resolutions.
  */
 const helmetFactory = helmet as unknown as (options?: Readonly<HelmetOptions>) => RequestHandler;
+
+interface ValidationDetail {
+  property: string;
+  constraints?: Record<string, string>;
+}
+
+/**
+ * Preserves the existing envelope while giving password failures their stable
+ * §12.5.2 code. `validationError.target/value` stays disabled, so no submitted
+ * credential is echoed into the error body.
+ */
+function validationExceptionFactory(errors: ValidationError[]): BadRequestException {
+  const details: ValidationDetail[] = errors.map((error) => ({
+    property: error.property,
+    constraints: error.constraints,
+  }));
+  const isPasswordFailure = errors.some((error) => error.property === 'password');
+
+  return new BadRequestException({
+    code: isPasswordFailure ? ERROR_CODES.PASSWORD_POLICY_VIOLATION : ERROR_CODES.VALIDATION_ERROR,
+    message: isPasswordFailure
+      ? 'Password does not satisfy the password policy.'
+      : 'Validation failed.',
+    details,
+  });
+}
 
 /**
  * Shared bootstrap used by both the long-running local server and the Vercel
@@ -85,6 +113,7 @@ export function configureApplication(
       transform: true,
       transformOptions: { enableImplicitConversion: false },
       validationError: { target: false, value: false },
+      exceptionFactory: validationExceptionFactory,
     }),
   );
 

@@ -1,4 +1,8 @@
 import {
+  AUTH_PASSWORD_MAX_LENGTH,
+  AUTH_PASSWORD_MIN_LENGTH,
+} from '../common/constants/auth.constants.js';
+import {
   APP_NAME,
   APP_VERSION,
   DEFAULT_API_PREFIX,
@@ -44,6 +48,19 @@ export interface RateLimitConfig {
   max: number;
 }
 
+export interface Argon2Config {
+  memoryKiB: number;
+  timeCost: number;
+  parallelism: number;
+}
+
+export interface AuthConfig {
+  passwordMinLength: number;
+  passwordMaxLength: number;
+  emailVerificationTtlHours: number;
+  argon2: Argon2Config;
+}
+
 export interface Configuration {
   app: ApplicationConfig;
   http: HttpConfig;
@@ -51,6 +68,7 @@ export interface Configuration {
   swagger: SwaggerConfig;
   logging: LoggingConfig;
   rateLimit: RateLimitConfig;
+  auth: AuthConfig;
 }
 
 const DEVELOPMENT_CORS_ORIGINS = ['http://localhost:3000', 'http://localhost:5173'];
@@ -148,6 +166,16 @@ export function configuration(): Configuration {
     rateLimit: {
       windowMs: readPositiveInteger('RATE_LIMIT_WINDOW_MS', 60_000),
       max: readPositiveInteger('RATE_LIMIT_MAX', 100),
+    },
+    auth: {
+      passwordMinLength: AUTH_PASSWORD_MIN_LENGTH,
+      passwordMaxLength: AUTH_PASSWORD_MAX_LENGTH,
+      emailVerificationTtlHours: readPositiveInteger('AUTH_EMAIL_VERIFICATION_TTL_HOURS', 24),
+      argon2: {
+        memoryKiB: readPositiveInteger('ARGON2_MEMORY_KIB', 19_456),
+        timeCost: readPositiveInteger('ARGON2_TIME_COST', 2),
+        parallelism: readPositiveInteger('ARGON2_PARALLELISM', 1),
+      },
     },
   };
 }
