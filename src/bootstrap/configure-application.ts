@@ -21,9 +21,7 @@ export interface ApplicationBootstrapOptions {
  * the whole module namespace, which breaks `helmet(...)` with TS2349. Pinning
  * the factory shape keeps the build stable across both resolutions.
  */
-const helmetFactory = helmet as unknown as (
-  options?: Readonly<HelmetOptions>,
-) => RequestHandler;
+const helmetFactory = helmet as unknown as (options?: Readonly<HelmetOptions>) => RequestHandler;
 
 /**
  * Shared bootstrap used by both the long-running local server and the Vercel

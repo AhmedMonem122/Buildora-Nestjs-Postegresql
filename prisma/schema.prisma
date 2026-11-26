@@ -1,11 +1,9 @@
 // Buildora database schema.
 //
-// The approved ERD is the source of truth for the data model. Domain models
-// are added incrementally, module by module, and each addition ships with a
-// reviewed migration. Foundation-only models are intentionally not invented
-// before the approved ERD is available.
-//
-// Connection details live in prisma.config.ts (Prisma ORM v7).
+// Revision 10.10 of docs/architecture/identity-access-schema.md is the source
+// of truth. All managed identity/vendor models and the externally managed
+// rate_limit_counters declaration are defined here. Connection details live in
+// prisma.config.ts (Prisma ORM v7).
 
 generator client {
   provider            = "prisma-client"
@@ -17,4 +15,417 @@ generator client {
 
 datasource db {
   provider = "postgresql"
+}
+
+// ---------------------------------------------------------------------------
+// Enums
+// ---------------------------------------------------------------------------
+
+enum UserStatus {
+  ACTIVE
+  INACTIVE
+  SUSPENDED
+
+  @@map("user_status")
+}
+
+enum VendorStatus {
+  PENDING
+  ACTIVE
+  SUSPENDED
+  INACTIVE
+
+  @@map("vendor_status")
+}
+
+enum VendorMemberStatus {
+  INVITED
+  ACTIVE
+  SUSPENDED
+  REMOVED
+
+  @@map("vendor_member_status")
+}
+
+enum AuthTokenType {
+  EMAIL_VERIFICATION
+  PASSWORD_RESET
+
+  @@map("auth_token_type")
+}
+
+enum SessionRevocationReason {
+  LOGOUT
+  LOGOUT_ALL
+  PASSWORD_CHANGED
+  PASSWORD_RESET
+  TOKEN_REUSE
+  ACCOUNT_DEACTIVATED
+  ADMIN_ACTION
+
+  @@map("session_revocation_reason")
+}
+
+enum SecurityEventType {
+  REFRESH_TOKEN_REUSE
+  OWNERSHIP_TRANSFERRED
+  OWNERSHIP_GRANTED
+  OWNERSHIP_REVOKED
+  USER_SUSPENDED
+  USER_REACTIVATED
+  VENDOR_ROLE_CHANGED
+  VENDOR_ROLE_PERMISSIONS_CHANGED
+
+  @@map("security_event_type")
+}
+
+// ---------------------------------------------------------------------------
+// Managed models
+// ---------------------------------------------------------------------------
+
+model User {
+  id                String     @id @default(uuid(7)) @db.Uuid
+  email             String     @unique @db.VarChar(320)
+  passwordHash      String     @map("password_hash") @db.VarChar(255)
+  firstName         String     @map("first_name") @db.VarChar(100)
+  lastName          String     @map("last_name") @db.VarChar(100)
+  phone             String?    @unique @db.VarChar(32)
+  avatarUrl         String?    @map("avatar_url") @db.VarChar(2048)
+  status            UserStatus @default(ACTIVE)
+  emailVerifiedAt   DateTime?  @map("email_verified_at") @db.Timestamptz(3)
+  deactivatedAt     DateTime?  @map("deactivated_at") @db.Timestamptz(3)
+  suspendedAt       DateTime?  @map("suspended_at") @db.Timestamptz(3)
+  passwordChangedAt DateTime?  @map("password_changed_at") @db.Timestamptz(3)
+  lastLoginAt       DateTime?  @map("last_login_at") @db.Timestamptz(3)
+  createdAt         DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime   @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  sessions                Session[]
+  authTokens              AuthToken[]
+  vendorMemberships       VendorMember[]
+  platformRoles           UserPlatformRole[]
+  invitedMembers          VendorMember[]     @relation("VendorMemberInviter")
+  assignedRoles           VendorMemberRole[] @relation("VendorMemberRoleAssigner")
+  grantedPlatformRoles    UserPlatformRole[] @relation("UserPlatformRoleAssigner")
+  sentInvitations         VendorInvitation[] @relation("VendorInvitationInviter")
+  securityEventsAsActor   SecurityEvent[]    @relation("SecurityEventActor")
+  securityEventsAsSubject SecurityEvent[]    @relation("SecurityEventSubject")
+
+  @@index([status])
+  @@map("users")
+}
+
+model Session {
+  id                String                   @id @default(uuid(7)) @db.Uuid
+  userId            String                   @map("user_id") @db.Uuid
+  expiresAt         DateTime                 @map("expires_at") @db.Timestamptz(3)
+  absoluteExpiresAt DateTime                 @map("absolute_expires_at") @db.Timestamptz(3)
+  lastActiveAt      DateTime                 @map("last_active_at") @db.Timestamptz(3)
+  revokedAt         DateTime?                @map("revoked_at") @db.Timestamptz(3)
+  revokedReason     SessionRevocationReason? @map("revoked_reason")
+  ipAddress         String?                  @map("ip_address") @db.Inet
+  userAgent         String?                  @map("user_agent") @db.VarChar(512)
+  createdAt         DateTime                 @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime                 @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user           User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokens         SessionToken[]
+  securityEvents SecurityEvent[]
+
+  @@index([userId, revokedAt])
+  @@index([expiresAt])
+  @@index([absoluteExpiresAt])
+  @@map("sessions")
+}
+
+model SessionToken {
+  id                String    @id @default(uuid(7)) @db.Uuid
+  sessionId         String    @map("session_id") @db.Uuid
+  tokenHash         String    @unique @map("token_hash") @db.VarChar(64)
+  expiresAt         DateTime  @map("expires_at") @db.Timestamptz(3)
+  consumedAt        DateTime? @map("consumed_at") @db.Timestamptz(3)
+  revokedAt         DateTime? @map("revoked_at") @db.Timestamptz(3)
+  replacedByTokenId String?   @map("replaced_by_token_id") @db.Uuid
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  session         Session       @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  replacedByToken SessionToken? @relation("SessionTokenRotation", fields: [replacedByTokenId, sessionId], references: [id, sessionId], onDelete: NoAction, onUpdate: NoAction)
+  replacesToken   SessionToken? @relation("SessionTokenRotation")
+
+  @@unique([id, sessionId])
+  @@unique([replacedByTokenId, sessionId])
+  @@index([sessionId, createdAt])
+  @@index([sessionId, expiresAt])
+  @@index([expiresAt])
+  @@map("session_tokens")
+}
+
+model AuthToken {
+  id         String        @id @default(uuid(7)) @db.Uuid
+  userId     String        @map("user_id") @db.Uuid
+  type       AuthTokenType
+  tokenHash  String        @unique @map("token_hash") @db.VarChar(64)
+  expiresAt  DateTime      @map("expires_at") @db.Timestamptz(3)
+  consumedAt DateTime?     @map("consumed_at") @db.Timestamptz(3)
+  revokedAt  DateTime?     @map("revoked_at") @db.Timestamptz(3)
+  createdAt  DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, type])
+  @@index([expiresAt])
+  @@map("auth_tokens")
+}
+
+model Vendor {
+  id          String       @id @default(uuid(7)) @db.Uuid
+  name        String       @db.VarChar(160)
+  slug        String       @unique @db.VarChar(80)
+  legalName   String?      @map("legal_name") @db.VarChar(200)
+  email       String?      @db.VarChar(320)
+  phone       String?      @db.VarChar(32)
+  description String?      @db.VarChar(4000)
+  logoUrl     String?      @map("logo_url") @db.VarChar(2048)
+  status      VendorStatus @default(PENDING)
+  verifiedAt  DateTime?    @map("verified_at") @db.Timestamptz(3)
+  suspendedAt DateTime?    @map("suspended_at") @db.Timestamptz(3)
+  createdAt   DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime     @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  members        VendorMember[]
+  roles          VendorRole[]
+  contractors    ContractorProfile[]
+  invitations    VendorInvitation[]
+  securityEvents SecurityEvent[]
+
+  @@index([status])
+  @@map("vendors")
+}
+
+model VendorMember {
+  id              String             @id @default(uuid(7)) @db.Uuid
+  vendorId        String             @map("vendor_id") @db.Uuid
+  userId          String             @map("user_id") @db.Uuid
+  status          VendorMemberStatus @default(INVITED)
+  jobTitle        String?            @map("job_title") @db.VarChar(120)
+  invitedByUserId String?            @map("invited_by_user_id") @db.Uuid
+  joinedAt        DateTime?          @map("joined_at") @db.Timestamptz(3)
+  suspendedAt     DateTime?          @map("suspended_at") @db.Timestamptz(3)
+  removedAt       DateTime?          @map("removed_at") @db.Timestamptz(3)
+  createdAt       DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime           @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  vendor    Vendor @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+  user      User   @relation(fields: [userId], references: [id], onDelete: Restrict)
+  invitedBy User?  @relation("VendorMemberInviter", fields: [invitedByUserId], references: [id], onDelete: SetNull)
+
+  roles             VendorMemberRole[]
+  contractorProfile ContractorProfile?
+  invitations       VendorInvitation[]
+
+  @@unique([vendorId, userId])
+  @@unique([id, vendorId])
+  @@index([userId, status])
+  @@index([vendorId, status])
+  @@map("vendor_members")
+}
+
+model VendorInvitation {
+  id              String    @id @default(uuid(7)) @db.Uuid
+  vendorId        String    @map("vendor_id") @db.Uuid
+  vendorMemberId  String    @map("vendor_member_id") @db.Uuid
+  invitedByUserId String?   @map("invited_by_user_id") @db.Uuid
+  inviteeEmail    String    @map("invitee_email") @db.VarChar(320)
+  tokenHash       String    @unique @map("token_hash") @db.VarChar(64)
+  expiresAt       DateTime  @map("expires_at") @db.Timestamptz(3)
+  consumedAt      DateTime? @map("consumed_at") @db.Timestamptz(3)
+  revokedAt       DateTime? @map("revoked_at") @db.Timestamptz(3)
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  vendor       Vendor       @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+  vendorMember VendorMember @relation(fields: [vendorMemberId, vendorId], references: [id, vendorId], onDelete: Cascade)
+  invitedBy    User?        @relation("VendorInvitationInviter", fields: [invitedByUserId], references: [id], onDelete: SetNull)
+
+  @@index([vendorId])
+  @@index([vendorMemberId])
+  @@index([expiresAt])
+  @@map("vendor_invitations")
+}
+
+model ContractorProfile {
+  id                String   @id @default(uuid(7)) @db.Uuid
+  vendorMemberId    String   @map("vendor_member_id") @db.Uuid
+  vendorId          String   @map("vendor_id") @db.Uuid
+  companyName       String?  @map("company_name") @db.VarChar(200)
+  taxId             String?  @map("tax_id") @db.VarChar(64)
+  licenseNumber     String?  @map("license_number") @db.VarChar(64)
+  specialization    String?  @db.VarChar(160)
+  yearsOfExperience Int?     @map("years_of_experience")
+  bio               String?  @db.VarChar(2000)
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  vendorMember VendorMember @relation(fields: [vendorMemberId, vendorId], references: [id, vendorId], onDelete: Cascade)
+  vendor       Vendor       @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+
+  @@unique([vendorMemberId, vendorId])
+  @@index([vendorId])
+  @@map("contractor_profiles")
+}
+
+model VendorRole {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  vendorId    String   @map("vendor_id") @db.Uuid
+  key         String   @db.VarChar(64)
+  name        String   @db.VarChar(120)
+  description String?  @db.VarChar(500)
+  isSystem    Boolean  @default(false) @map("is_system")
+  isOwner     Boolean  @default(false) @map("is_owner")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  vendor      Vendor                 @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+  permissions VendorRolePermission[]
+  members     VendorMemberRole[]
+
+  @@unique([vendorId, key])
+  @@unique([id, vendorId])
+  @@map("vendor_roles")
+}
+
+model VendorPermission {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  key         String   @unique @db.VarChar(100)
+  description String?  @db.VarChar(500)
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  roles VendorRolePermission[]
+
+  @@map("vendor_permissions")
+}
+
+model VendorRolePermission {
+  vendorId     String @map("vendor_id") @db.Uuid
+  vendorRoleId String @map("vendor_role_id") @db.Uuid
+  permissionId String @map("permission_id") @db.Uuid
+
+  vendorRole VendorRole       @relation(fields: [vendorRoleId, vendorId], references: [id, vendorId], onDelete: Cascade)
+  permission VendorPermission @relation(fields: [permissionId], references: [id], onDelete: Restrict)
+
+  @@id([vendorRoleId, permissionId])
+  @@index([vendorId])
+  @@index([permissionId])
+  @@map("vendor_role_permissions")
+}
+
+model VendorMemberRole {
+  vendorId         String   @map("vendor_id") @db.Uuid
+  vendorMemberId   String   @map("vendor_member_id") @db.Uuid
+  vendorRoleId     String   @map("vendor_role_id") @db.Uuid
+  assignedAt       DateTime @default(now()) @map("assigned_at") @db.Timestamptz(3)
+  assignedByUserId String?  @map("assigned_by_user_id") @db.Uuid
+
+  vendorMember VendorMember @relation(fields: [vendorMemberId, vendorId], references: [id, vendorId], onDelete: Cascade)
+  vendorRole   VendorRole   @relation(fields: [vendorRoleId, vendorId], references: [id, vendorId], onDelete: Cascade)
+  assignedBy   User?        @relation("VendorMemberRoleAssigner", fields: [assignedByUserId], references: [id], onDelete: SetNull)
+
+  @@id([vendorMemberId, vendorRoleId])
+  @@index([vendorId])
+  @@index([vendorRoleId])
+  @@map("vendor_member_roles")
+}
+
+model PlatformRole {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  key         String   @unique @db.VarChar(64)
+  name        String   @db.VarChar(120)
+  description String?  @db.VarChar(500)
+  isSystem    Boolean  @default(true) @map("is_system")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  permissions PlatformRolePermission[]
+  users       UserPlatformRole[]
+
+  @@map("platform_roles")
+}
+
+model PlatformPermission {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  key         String   @unique @db.VarChar(100)
+  description String?  @db.VarChar(500)
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  roles PlatformRolePermission[]
+
+  @@map("platform_permissions")
+}
+
+model PlatformRolePermission {
+  platformRoleId       String @map("platform_role_id") @db.Uuid
+  platformPermissionId String @map("platform_permission_id") @db.Uuid
+
+  platformRole       PlatformRole       @relation(fields: [platformRoleId], references: [id], onDelete: Cascade)
+  platformPermission PlatformPermission @relation(fields: [platformPermissionId], references: [id], onDelete: Restrict)
+
+  @@id([platformRoleId, platformPermissionId])
+  @@index([platformPermissionId])
+  @@map("platform_role_permissions")
+}
+
+model UserPlatformRole {
+  userId           String   @map("user_id") @db.Uuid
+  platformRoleId   String   @map("platform_role_id") @db.Uuid
+  assignedAt       DateTime @default(now()) @map("assigned_at") @db.Timestamptz(3)
+  assignedByUserId String?  @map("assigned_by_user_id") @db.Uuid
+
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  platformRole PlatformRole @relation(fields: [platformRoleId], references: [id], onDelete: Cascade)
+  assignedBy   User?        @relation("UserPlatformRoleAssigner", fields: [assignedByUserId], references: [id], onDelete: SetNull)
+
+  @@id([userId, platformRoleId])
+  @@index([platformRoleId])
+  @@map("user_platform_roles")
+}
+
+model SecurityEvent {
+  id            String            @id @default(uuid(7)) @db.Uuid
+  type          SecurityEventType
+  actorUserId   String?           @map("actor_user_id") @db.Uuid
+  subjectUserId String?           @map("subject_user_id") @db.Uuid
+  sessionId     String?           @map("session_id") @db.Uuid
+  vendorId      String?           @map("vendor_id") @db.Uuid
+  ipAddress     String?           @map("ip_address") @db.Inet
+  userAgent     String?           @map("user_agent") @db.VarChar(512)
+  metadata      Json?
+  createdAt     DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  actor   User?    @relation("SecurityEventActor", fields: [actorUserId], references: [id], onDelete: SetNull)
+  subject User?    @relation("SecurityEventSubject", fields: [subjectUserId], references: [id], onDelete: SetNull)
+  session Session? @relation(fields: [sessionId], references: [id], onDelete: SetNull)
+  vendor  Vendor?  @relation(fields: [vendorId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt])
+  @@index([type, createdAt])
+  @@index([actorUserId, createdAt])
+  @@index([subjectUserId, createdAt])
+  @@index([vendorId, createdAt])
+  @@map("security_events")
+}
+
+// ---------------------------------------------------------------------------
+// Externally managed infrastructure table (created by raw SQL in the initial
+// migration; Prisma Migrate must not generate DDL for it).
+// ---------------------------------------------------------------------------
+
+/// Externally managed; created by raw SQL in the initial migration.
+/// The raw DDL also enforces counter >= 0 as a database-only CHECK.
+model RateLimitCounter {
+  bucketKey       String   @id @map("bucket_key") @db.Text
+  windowStartedAt DateTime @map("window_started_at") @db.Timestamptz(3)
+  windowExpiresAt DateTime @map("window_expires_at") @db.Timestamptz(3)
+  counter         Int      @default(0)
+
+  @@index([windowExpiresAt], map: "rate_limit_counters_expires_at")
+  @@map("rate_limit_counters")
 }

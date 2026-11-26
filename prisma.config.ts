@@ -16,4 +16,10 @@ export default defineConfig({
   datasource: {
     url: migrationsUrl,
   },
+  experimental: {
+    externalTables: true,
+  },
+  tables: {
+    external: ['public.rate_limit_counters'],
+  },
 });
