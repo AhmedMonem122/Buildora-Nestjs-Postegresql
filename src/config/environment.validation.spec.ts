@@ -2,6 +2,8 @@ import { DEFAULT_PORT, validateEnvironment } from './environment.validation.js';
 
 const REQUIRED_ENV = {
   DATABASE_URL: 'postgresql://buildora:buildora@localhost:5432/buildora',
+  AUTH_JWT_SECRET: 'test-only-jwt-secret-at-least-32-characters',
+  AUTH_CSRF_SECRET: 'test-only-csrf-secret-at-least-32-characters',
 };
 
 describe('validateEnvironment', () => {
@@ -44,5 +46,59 @@ describe('validateEnvironment', () => {
 
     expect(enabled.SWAGGER_ENABLED).toBe(true);
     expect(disabled.SWAGGER_ENABLED).toBe(false);
+  });
+
+  it('requires a dummy hash with matching Argon2id costs', () => {
+    expect(() => validateEnvironment({ ...REQUIRED_ENV, ARGON2_MEMORY_KIB: '8192' })).toThrow(
+      /AUTH_LOGIN_DUMMY_HASH/,
+    );
+
+    expect(() =>
+      validateEnvironment({
+        ...REQUIRED_ENV,
+        ARGON2_MEMORY_KIB: '8192',
+        AUTH_LOGIN_DUMMY_HASH:
+          '$argon2id$v=19$m=8192,t=2,p=1$b1gyyH+JELq4euj5eeu7dg$lQJAADlgPOFt00imN+JwKdtc7d/nF0XcM+qrcAwSr94',
+      }),
+    ).not.toThrow();
+  });
+
+  it('requires absolute http(s) origins without paths or wildcards', () => {
+    expect(() =>
+      validateEnvironment({
+        ...REQUIRED_ENV,
+        AUTH_TRUSTED_ORIGINS: 'https://app.example.com, http://localhost:5173',
+      }),
+    ).not.toThrow();
+
+    for (const origin of [
+      'https://app.example.com/path',
+      'https://app.example.com/',
+      'https://*.example.com',
+      'ftp://app.example.com',
+      'app.example.com',
+    ]) {
+      expect(() => validateEnvironment({ ...REQUIRED_ENV, AUTH_TRUSTED_ORIGINS: origin })).toThrow(
+        /AUTH_TRUSTED_ORIGINS/,
+      );
+    }
+  });
+
+  it('requires the distributed limiter in production', () => {
+    const production = {
+      ...REQUIRED_ENV,
+      NODE_ENV: 'production',
+      AUTH_REFRESH_COOKIE_ENABLED: 'false',
+    };
+
+    expect(() => validateEnvironment(production)).toThrow(/AUTH_RATE_LIMIT_STORE/);
+
+    expect(() =>
+      validateEnvironment({
+        ...production,
+        AUTH_RATE_LIMIT_STORE: 'postgres',
+        AUTH_RATE_LIMIT_HASH_SECRET: 'test-only-rate-limit-secret-32-chars',
+      }),
+    ).not.toThrow();
   });
 });

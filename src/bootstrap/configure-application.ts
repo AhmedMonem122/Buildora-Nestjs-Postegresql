@@ -98,7 +98,7 @@ export function configureApplication(
       origin: httpConfig.corsOrigins,
       credentials: true,
       methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-      allowedHeaders: ['Content-Type', 'Authorization', REQUEST_ID_HEADER],
+      allowedHeaders: ['Content-Type', 'Authorization', 'X-CSRF-Token', REQUEST_ID_HEADER],
       exposedHeaders: [REQUEST_ID_HEADER],
       maxAge: 86_400,
     });

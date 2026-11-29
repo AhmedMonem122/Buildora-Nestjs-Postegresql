@@ -16,8 +16,14 @@ describe('Registration against Neon (integration)', () => {
 
   beforeAll(async () => {
     process.env.NODE_ENV = 'test';
+    process.env.DATABASE_URL ??= 'postgresql://buildora:buildora@localhost:5432/buildora';
     process.env.LOG_LEVEL = 'silent';
     process.env.SWAGGER_ENABLED = 'false';
+    process.env.AUTH_JWT_SECRET ??= 'test-only-jwt-secret-at-least-32-characters';
+    process.env.AUTH_CSRF_SECRET ??= 'test-only-csrf-secret-at-least-32-characters';
+    process.env.AUTH_RATE_LIMIT_HASH_SECRET ??= 'test-only-rate-limit-secret-32-chars';
+    process.env.AUTH_RATE_LIMIT_STORE ??= 'memory';
+    process.env.AUTH_REFRESH_COOKIE_ENABLED ??= 'true';
 
     const { AppModule } = await import('../src/app.module.js');
     const { PrismaService: PrismaServiceClass } =

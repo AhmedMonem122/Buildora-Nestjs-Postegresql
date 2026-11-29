@@ -1,12 +1,16 @@
 import type { ConfigService } from '@nestjs/config';
+import { AUTH_DUMMY_PASSWORD_HASH } from '../../common/constants/auth.constants.js';
 import { PasswordHasher } from './password-hasher.js';
 
 function createHasher(): PasswordHasher {
   const configService = {
     getOrThrow: vi.fn().mockReturnValue({
-      memoryKiB: 8192,
-      timeCost: 1,
-      parallelism: 1,
+      argon2: {
+        memoryKiB: 8192,
+        timeCost: 1,
+        parallelism: 1,
+      },
+      loginDummyHash: AUTH_DUMMY_PASSWORD_HASH,
     }),
   } as unknown as ConfigService;
 
@@ -39,5 +43,14 @@ describe('PasswordHasher', () => {
     const hasher = createHasher();
 
     await expect(hasher.hash('too-short')).rejects.toThrow(/password policy/i);
+  });
+
+  it('verifies unknown-email input against the preconfigured dummy hash', async () => {
+    const hasher = createHasher();
+
+    await expect(hasher.verifyAgainstDummyHash('any submitted value')).resolves.toBe(false);
+    await expect(hasher.verifyAgainstDummyHash('a'.repeat(129))).rejects.toThrow(
+      /password policy/i,
+    );
   });
 });

@@ -47,4 +47,20 @@ export class AuthTokenService {
 
     return { tokenHash, expiresAt };
   }
+
+  /**
+   * §12.2: successful login reactivation invalidates every live reset and
+   * verification token in the same users -> auth_tokens -> sessions ->
+   * session_tokens transaction. Consumed/revoked rows are left untouched.
+   */
+  async revokeLiveTokens(userId: string, tx: Prisma.TransactionClient): Promise<void> {
+    await tx.authToken.updateMany({
+      where: {
+        userId,
+        consumedAt: null,
+        revokedAt: null,
+      },
+      data: { revokedAt: new Date() },
+    });
+  }
 }

@@ -5,7 +5,10 @@ import { LoggerModule } from 'nestjs-pino';
 import { AllExceptionsFilter } from './common/filters/all-exceptions.filter.js';
 import { ApiResponseInterceptor } from './common/interceptors/api-response.interceptor.js';
 import { RateLimitGuard } from './common/rate-limit/rate-limit.guard.js';
+import { PostgresRateLimitStore } from './common/rate-limit/postgres-rate-limit.store.js';
 import { RateLimitService } from './common/rate-limit/rate-limit.service.js';
+import { RateLimitStore } from './common/rate-limit/rate-limit.store.js';
+import type { AuthConfig } from './config/configuration.js';
 import { configuration } from './config/configuration.js';
 import { validateEnvironment } from './config/environment.validation.js';
 import { PrismaModule } from './infrastructure/database/prisma.module.js';
@@ -36,8 +39,19 @@ const nodeEnvironment = process.env.NODE_ENV ?? 'development';
   ],
   providers: [
     RateLimitService,
-    // Best-effort per-instance limiting. Production deployments behind multiple
-    // serverless instances should additionally use Vercel WAF or a shared store.
+    PostgresRateLimitStore,
+    {
+      provide: RateLimitStore,
+      inject: [ConfigService, RateLimitService, PostgresRateLimitStore],
+      useFactory: (
+        configService: ConfigService,
+        memoryStore: RateLimitService,
+        postgresStore: PostgresRateLimitStore,
+      ): RateLimitStore => {
+        const auth = configService.getOrThrow<AuthConfig>('auth');
+        return auth.rateLimitStore === 'postgres' ? postgresStore : memoryStore;
+      },
+    },
     { provide: APP_GUARD, useClass: RateLimitGuard },
     { provide: APP_INTERCEPTOR, useClass: ApiResponseInterceptor },
     { provide: APP_FILTER, useClass: AllExceptionsFilter },

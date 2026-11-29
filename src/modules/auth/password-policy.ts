@@ -41,6 +41,39 @@ export function normalizePassword(input: string): string {
   return normalized;
 }
 
+/**
+ * §12.5.2 login rule: the full acceptance policy is not re-applied. Only the
+ * 128-code-point over-size guard and NFC normalization are used; shorter
+ * values and control characters must fail as ordinary credentials, not as a
+ * policy oracle.
+ */
+export function normalizeLoginPassword(input: string): string {
+  if (typeof input !== 'string') {
+    throw new PasswordPolicyError();
+  }
+
+  const normalized = input.normalize('NFC');
+
+  if (Array.from(normalized).length > AUTH_PASSWORD_MAX_LENGTH) {
+    throw new PasswordPolicyError();
+  }
+
+  return normalized;
+}
+
+export function isLoginPasswordValid(input: unknown): boolean {
+  if (typeof input !== 'string') {
+    return false;
+  }
+
+  try {
+    normalizeLoginPassword(input);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function isPasswordPolicyValid(input: unknown): boolean {
   if (typeof input !== 'string') {
     return false;

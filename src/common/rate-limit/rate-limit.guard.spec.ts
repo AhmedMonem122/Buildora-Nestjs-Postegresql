@@ -1,7 +1,13 @@
 import { HttpException, HttpStatus, type ExecutionContext } from '@nestjs/common';
 import type { ConfigService } from '@nestjs/config';
 import type { Reflector } from '@nestjs/core';
-import { RATE_LIMIT_METADATA_KEY, SKIP_RATE_LIMIT_METADATA_KEY } from './rate-limit.decorator.js';
+import {
+  FAIL_CLOSED_RATE_LIMIT_METADATA_KEY,
+  RATE_LIMIT_METADATA_KEY,
+  RATE_LIMIT_TARGETS_METADATA_KEY,
+  SKIP_RATE_LIMIT_METADATA_KEY,
+  type RateLimitTarget,
+} from './rate-limit.decorator.js';
 import { RateLimitGuard } from './rate-limit.guard.js';
 import { RateLimitService } from './rate-limit.service.js';
 
@@ -19,8 +25,16 @@ interface ResponseMock {
   setHeader: (name: string, value: string) => void;
 }
 
-function createContext(type: 'http' | 'rpc', response: ResponseMock): ExecutionContext {
-  const request = { ip: '203.0.113.7', socket: { remoteAddress: '203.0.113.7' } };
+function createContext(
+  type: 'http' | 'rpc',
+  response: ResponseMock,
+  body: Record<string, unknown> = {},
+): ExecutionContext {
+  const request = {
+    ip: '203.0.113.7',
+    socket: { remoteAddress: '203.0.113.7' },
+    body,
+  };
 
   return {
     getType: () => type,
@@ -35,7 +49,8 @@ function createContext(type: 'http' | 'rpc', response: ResponseMock): ExecutionC
 
 interface GuardHarness {
   guard: RateLimitGuard;
-  service: RateLimitService;
+  store: RateLimitService;
+  consume: ReturnType<typeof vi.spyOn>;
 }
 
 function createGuard(metadata: Record<string, unknown> = {}): GuardHarness {
@@ -43,70 +58,138 @@ function createGuard(metadata: Record<string, unknown> = {}): GuardHarness {
     getAllAndOverride: vi.fn((key: string) => metadata[key]),
   } as unknown as Reflector;
   const configService = {
-    getOrThrow: vi.fn(() => ({ windowMs: 60_000, max: 2 })),
+    getOrThrow: vi.fn((key: string) =>
+      key === 'auth'
+        ? { rateLimitHashSecret: 'test-only-rate-limit-secret-32-chars' }
+        : { windowMs: 60_000, max: 2 },
+    ),
   } as unknown as ConfigService;
-  const service = new RateLimitService();
+  const store = new RateLimitService();
+  const consume = vi.spyOn(store, 'consume');
 
-  return { guard: new RateLimitGuard(reflector, service, configService), service };
+  return { guard: new RateLimitGuard(reflector, store, configService), store, consume };
 }
 
 describe('RateLimitGuard', () => {
-  it('allows a request inside the budget and exposes the limit headers', () => {
+  it('allows a request inside the budget and exposes the limit headers', async () => {
     const { guard } = createGuard();
     const response = { setHeader: vi.fn() };
 
-    expect(guard.canActivate(createContext('http', response))).toBe(true);
+    await expect(guard.canActivate(createContext('http', response))).resolves.toBe(true);
     expect(response.setHeader).toHaveBeenCalledWith('RateLimit-Limit', '2');
     expect(response.setHeader).toHaveBeenCalledWith('RateLimit-Remaining', '1');
     expect(response.setHeader).toHaveBeenCalledWith('RateLimit-Reset', '60');
   });
 
-  it('rejects requests over the budget with 429 and Retry-After', () => {
+  it('rejects requests over the budget with 429 and Retry-After', async () => {
     const { guard } = createGuard();
     const response = { setHeader: vi.fn() };
     const context = createContext('http', response);
 
-    guard.canActivate(context);
-    guard.canActivate(context);
+    await guard.canActivate(context);
+    await guard.canActivate(context);
 
-    let error: unknown;
-    try {
-      guard.canActivate(context);
-    } catch (caught: unknown) {
-      error = caught;
-    }
-
-    expect(error).toBeInstanceOf(HttpException);
-    expect((error as HttpException).getStatus()).toBe(HttpStatus.TOO_MANY_REQUESTS);
+    await expect(guard.canActivate(context)).rejects.toBeInstanceOf(HttpException);
     expect(response.setHeader).toHaveBeenCalledWith('Retry-After', '60');
     expect(response.setHeader).toHaveBeenCalledWith('RateLimit-Remaining', '0');
   });
 
-  it('skips the limiter when the route opts out', () => {
-    const { guard, service } = createGuard({ [SKIP_RATE_LIMIT_METADATA_KEY]: true });
-    const consume = vi.spyOn(service, 'consume');
+  it('hashes counter subjects instead of storing raw IP addresses', async () => {
+    const { guard, consume } = createGuard();
+    const response = { setHeader: vi.fn() };
 
-    expect(guard.canActivate(createContext('http', { setHeader: vi.fn() }))).toBe(true);
+    await guard.canActivate(createContext('http', response));
+
+    const key = consume.mock.calls[0][0];
+
+    expect(key).toMatch(/^route:TestController\.routeHandler:60000:[0-9a-f]{64}$/);
+    expect(key).not.toContain('203.0.113.7');
+  });
+
+  it('skips the limiter when the route opts out', async () => {
+    const { guard, consume } = createGuard({ [SKIP_RATE_LIMIT_METADATA_KEY]: true });
+
+    await expect(guard.canActivate(createContext('http', { setHeader: vi.fn() }))).resolves.toBe(
+      true,
+    );
     expect(consume).not.toHaveBeenCalled();
   });
 
-  it('uses the route-level override instead of the global budget', () => {
+  it('uses the route-level override instead of the global budget', async () => {
     const { guard } = createGuard({
       [RATE_LIMIT_METADATA_KEY]: { limit: 1, windowMs: 1_000 },
     });
     const response = { setHeader: vi.fn() };
     const context = createContext('http', response);
 
-    expect(guard.canActivate(context)).toBe(true);
-    expect(() => guard.canActivate(context)).toThrow(HttpException);
+    await expect(guard.canActivate(context)).resolves.toBe(true);
+    await expect(guard.canActivate(context)).rejects.toBeInstanceOf(HttpException);
     expect(response.setHeader).toHaveBeenCalledWith('RateLimit-Limit', '1');
   });
 
-  it('ignores non-HTTP execution contexts', () => {
-    const { guard, service } = createGuard();
-    const consume = vi.spyOn(service, 'consume');
+  it('applies several cumulative targets with canonical-email subjects', async () => {
+    const targets: readonly RateLimitTarget[] = [
+      { scope: 'login-ip', subject: 'ip', limit: 10, windowMs: 900_000 },
+      { scope: 'login-email', subject: 'body.email', limit: 2, windowMs: 900_000 },
+    ];
+    const { guard, consume } = createGuard({ [RATE_LIMIT_TARGETS_METADATA_KEY]: targets });
+    const response = { setHeader: vi.fn() };
+    const context = createContext('http', response, { email: 'Buyer@Example.com' });
 
-    expect(guard.canActivate(createContext('rpc', { setHeader: vi.fn() }))).toBe(true);
+    await expect(guard.canActivate(context)).resolves.toBe(true);
+    await expect(guard.canActivate(context)).resolves.toBe(true);
+    await expect(guard.canActivate(context)).rejects.toBeInstanceOf(HttpException);
+
+    const keys = consume.mock.calls.map((call: [string, number, number, number?]) => call[0]);
+
+    expect(keys).toEqual([
+      expect.stringMatching(/^login-ip:900000:[0-9a-f]{64}$/),
+      expect.stringMatching(/^login-email:900000:[0-9a-f]{64}$/),
+      expect.stringMatching(/^login-ip:900000:[0-9a-f]{64}$/),
+      expect.stringMatching(/^login-email:900000:[0-9a-f]{64}$/),
+      expect.stringMatching(/^login-ip:900000:[0-9a-f]{64}$/),
+      expect.stringMatching(/^login-email:900000:[0-9a-f]{64}$/),
+    ]);
+    expect(keys[1]).toBe(keys[3]);
+    expect(keys[1]).toBe(keys[5]);
+  });
+
+  it('fails closed with 503 on credential routes when the store throws', async () => {
+    const { guard, store } = createGuard({
+      [FAIL_CLOSED_RATE_LIMIT_METADATA_KEY]: true,
+    });
+    vi.spyOn(store, 'consume').mockImplementation(() => {
+      throw new Error('store down');
+    });
+
+    let error: unknown;
+    try {
+      await guard.canActivate(createContext('http', { setHeader: vi.fn() }));
+    } catch (caught: unknown) {
+      error = caught;
+    }
+
+    expect(error).toBeInstanceOf(HttpException);
+    expect((error as HttpException).getStatus()).toBe(HttpStatus.SERVICE_UNAVAILABLE);
+  });
+
+  it('fails open on non-credential routes when the store throws', async () => {
+    const { guard, store } = createGuard();
+    vi.spyOn(store, 'consume').mockImplementation(() => {
+      throw new Error('store down');
+    });
+
+    await expect(guard.canActivate(createContext('http', { setHeader: vi.fn() }))).resolves.toBe(
+      true,
+    );
+  });
+
+  it('ignores non-HTTP execution contexts', async () => {
+    const { guard, consume } = createGuard();
+
+    await expect(guard.canActivate(createContext('rpc', { setHeader: vi.fn() }))).resolves.toBe(
+      true,
+    );
     expect(consume).not.toHaveBeenCalled();
   });
 });

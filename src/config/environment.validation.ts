@@ -1,4 +1,5 @@
 import { plainToInstance, Transform, Type } from 'class-transformer';
+import { AUTH_DUMMY_PASSWORD_HASH } from '../common/constants/auth.constants.js';
 import {
   IsBoolean,
   IsEnum,
@@ -6,9 +7,11 @@ import {
   IsInt,
   IsNotEmpty,
   IsOptional,
+  Matches,
   IsString,
   Max,
   Min,
+  MinLength,
   validateSync,
   type ValidationError,
 } from 'class-validator';
@@ -22,6 +25,23 @@ export enum NodeEnvironment {
 export const DEFAULT_PORT = 3000;
 const MIN_PORT = 1;
 const MAX_PORT = 65_535;
+
+function toOptionalBoolean({ value }: { value: unknown }): unknown {
+  if (value === undefined || value === '') {
+    return undefined;
+  }
+
+  if (value === true || value === 'true') {
+    return true;
+  }
+
+  if (value === false || value === 'false') {
+    return false;
+  }
+
+  // Return the original value so @IsBoolean reports a useful error.
+  return value;
+}
 
 /**
  * Raw environment contract. Values are validated and normalised once at
@@ -56,22 +76,7 @@ export class EnvironmentVariables {
   CORS_ORIGINS?: string;
 
   @IsOptional()
-  @Transform(({ value }) => {
-    if (value === undefined || value === '') {
-      return undefined;
-    }
-
-    if (value === true || value === 'true') {
-      return true;
-    }
-
-    if (value === false || value === 'false') {
-      return false;
-    }
-
-    // Return the original value so @IsBoolean reports a useful error.
-    return value as unknown;
-  })
+  @Transform(toOptionalBoolean)
   @IsBoolean()
   SWAGGER_ENABLED?: boolean;
 
@@ -124,6 +129,87 @@ export class EnvironmentVariables {
   @Min(1)
   @Max(255)
   ARGON2_PARALLELISM: number = 1;
+
+  /** Optional override for the preconfigured unknown-email verification hash. */
+  @IsOptional()
+  @IsString()
+  @Matches(/^\$argon2id\$v=19\$m=\d+,t=\d+,p=\d+\$[\w+/]{22}\$[\w+/]{43}$/)
+  AUTH_LOGIN_DUMMY_HASH?: string;
+
+  @IsString()
+  @MinLength(32)
+  AUTH_JWT_SECRET!: string;
+
+  @IsString()
+  @IsNotEmpty()
+  AUTH_JWT_ISSUER: string = 'buildora';
+
+  @IsString()
+  @IsNotEmpty()
+  AUTH_JWT_AUDIENCE: string = 'buildora-api';
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  AUTH_ACCESS_TOKEN_TTL_SECONDS: number = 900;
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  AUTH_REFRESH_IDLE_TTL_DAYS: number = 30;
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  AUTH_SESSION_ABSOLUTE_TTL_DAYS: number = 90;
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  AUTH_SESSION_TOUCH_INTERVAL_SECONDS: number = 300;
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  AUTH_MAX_SESSIONS_PER_USER: number = 10;
+
+  @IsOptional()
+  @Transform(toOptionalBoolean)
+  @IsBoolean()
+  AUTH_REFRESH_COOKIE_ENABLED?: boolean;
+
+  @IsString()
+  @IsNotEmpty()
+  AUTH_REFRESH_COOKIE_NAME: string = 'buildora_refresh';
+
+  @IsString()
+  @IsNotEmpty()
+  AUTH_REFRESH_COOKIE_PATH: string = '/api/v1/auth';
+
+  @IsIn(['strict', 'lax', 'none'])
+  AUTH_REFRESH_COOKIE_SAME_SITE: 'strict' | 'lax' | 'none' = 'strict';
+
+  @IsOptional()
+  @Transform(toOptionalBoolean)
+  @IsBoolean()
+  AUTH_REFRESH_COOKIE_SECURE?: boolean;
+
+  @IsOptional()
+  @IsString()
+  @MinLength(32)
+  AUTH_CSRF_SECRET?: string;
+
+  @IsString()
+  @IsNotEmpty()
+  AUTH_TRUSTED_ORIGINS: string = 'http://localhost:5173';
+
+  @IsIn(['memory', 'postgres'])
+  AUTH_RATE_LIMIT_STORE: 'memory' | 'postgres' = 'memory';
+
+  @IsOptional()
+  @IsString()
+  @MinLength(32)
+  AUTH_RATE_LIMIT_HASH_SECRET?: string;
 }
 
 function flattenValidationErrors(errors: ValidationError[], parent = ''): string[] {
@@ -137,6 +223,38 @@ function flattenValidationErrors(errors: ValidationError[], parent = ''): string
   });
 }
 
+function parseOrigins(rawValue: string): string[] {
+  return rawValue
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter((origin) => origin.length > 0);
+}
+
+/**
+ * Origins are compared exactly by the later Origin checks, so entries must be
+ * canonical absolute http(s) origins: no path, query, fragment, trailing slash,
+ * credentials, or wildcard.
+ */
+function isAbsoluteHttpOrigin(value: string): boolean {
+  if (value.includes('*') || value.includes('?') || value.includes('#') || value.endsWith('/')) {
+    return false;
+  }
+
+  try {
+    const parsed = new URL(value);
+
+    return (
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+      parsed.hostname.length > 0 &&
+      parsed.username.length === 0 &&
+      parsed.password.length === 0 &&
+      parsed.pathname === '/'
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function validateEnvironment(config: Record<string, unknown>): EnvironmentVariables {
   const validatedConfig = plainToInstance(EnvironmentVariables, config, {
     enableImplicitConversion: false,
@@ -148,6 +266,104 @@ export function validateEnvironment(config: Record<string, unknown>): Environmen
     whitelist: true,
     forbidUnknownValues: false,
   });
+
+  const pushError = (message: string): void => {
+    errors.push({
+      property: message,
+      constraints: { required: message },
+    });
+  };
+
+  if (validatedConfig.AUTH_SESSION_ABSOLUTE_TTL_DAYS < validatedConfig.AUTH_REFRESH_IDLE_TTL_DAYS) {
+    pushError('AUTH_SESSION_ABSOLUTE_TTL_DAYS must be >= AUTH_REFRESH_IDLE_TTL_DAYS');
+  }
+
+  if (
+    validatedConfig.AUTH_SESSION_TOUCH_INTERVAL_SECONDS >=
+    validatedConfig.AUTH_REFRESH_IDLE_TTL_DAYS * 86_400
+  ) {
+    pushError(
+      'AUTH_SESSION_TOUCH_INTERVAL_SECONDS must be less than AUTH_REFRESH_IDLE_TTL_DAYS × 86400',
+    );
+  }
+
+  // The dummy hash must use the same Argon2id costs as real hashes, otherwise
+  // unknown-email verification would have a measurably different latency.
+  const dummyHash = validatedConfig.AUTH_LOGIN_DUMMY_HASH ?? AUTH_DUMMY_PASSWORD_HASH;
+  const dummyParameters = /^\$argon2id\$v=19\$m=(\d+),t=(\d+),p=(\d+)\$/.exec(dummyHash);
+
+  if (!dummyParameters) {
+    pushError('AUTH_LOGIN_DUMMY_HASH must be a valid Argon2id hash');
+  } else {
+    const [memoryKiB, timeCost, parallelism] = dummyParameters.slice(1).map(Number);
+
+    if (
+      memoryKiB !== validatedConfig.ARGON2_MEMORY_KIB ||
+      timeCost !== validatedConfig.ARGON2_TIME_COST ||
+      parallelism !== validatedConfig.ARGON2_PARALLELISM
+    ) {
+      pushError(
+        'AUTH_LOGIN_DUMMY_HASH must use the configured ARGON2_MEMORY_KIB, ARGON2_TIME_COST and ARGON2_PARALLELISM',
+      );
+    }
+  }
+
+  const isProduction = validatedConfig.NODE_ENV === NodeEnvironment.Production;
+  const cookieEnabled = validatedConfig.AUTH_REFRESH_COOKIE_ENABLED ?? !isProduction;
+  const trustedOrigins = parseOrigins(validatedConfig.AUTH_TRUSTED_ORIGINS);
+
+  if (trustedOrigins.length === 0) {
+    pushError('AUTH_TRUSTED_ORIGINS must list at least one origin');
+  } else if (trustedOrigins.some((origin) => !isAbsoluteHttpOrigin(origin))) {
+    pushError(
+      'AUTH_TRUSTED_ORIGINS entries must be absolute http(s) origins with no path, trailing slash, credentials, or wildcard',
+    );
+  }
+
+  if (cookieEnabled) {
+    if (!validatedConfig.AUTH_CSRF_SECRET) {
+      pushError('AUTH_CSRF_SECRET is required when refresh cookie mode is enabled');
+    }
+
+    if (
+      validatedConfig.AUTH_REFRESH_COOKIE_SAME_SITE === 'none' &&
+      !validatedConfig.AUTH_REFRESH_COOKIE_SECURE
+    ) {
+      pushError('AUTH_REFRESH_COOKIE_SECURE=true is required when SameSite=none');
+    }
+  }
+
+  if (isProduction) {
+    if (!Object.prototype.hasOwnProperty.call(config, 'AUTH_REFRESH_COOKIE_ENABLED')) {
+      pushError('AUTH_REFRESH_COOKIE_ENABLED must be set explicitly in production');
+    }
+
+    if (cookieEnabled && validatedConfig.AUTH_REFRESH_COOKIE_SECURE !== true) {
+      pushError('AUTH_REFRESH_COOKIE_SECURE=true is required in production cookie mode');
+    }
+
+    if (
+      validatedConfig.AUTH_REFRESH_COOKIE_SAME_SITE === 'none' &&
+      !Object.prototype.hasOwnProperty.call(config, 'AUTH_REFRESH_COOKIE_SAME_SITE')
+    ) {
+      pushError('AUTH_REFRESH_COOKIE_SAME_SITE must be set explicitly in production cookie mode');
+    }
+
+    if (validatedConfig.AUTH_RATE_LIMIT_STORE !== 'postgres') {
+      pushError('AUTH_RATE_LIMIT_STORE=postgres is required in production');
+    }
+
+    if (!validatedConfig.AUTH_RATE_LIMIT_HASH_SECRET) {
+      pushError('AUTH_RATE_LIMIT_HASH_SECRET is required in production');
+    }
+  }
+
+  if (
+    validatedConfig.AUTH_RATE_LIMIT_STORE === 'postgres' &&
+    !validatedConfig.AUTH_RATE_LIMIT_HASH_SECRET
+  ) {
+    pushError('AUTH_RATE_LIMIT_HASH_SECRET is required when AUTH_RATE_LIMIT_STORE=postgres');
+  }
 
   if (errors.length > 0) {
     throw new Error(

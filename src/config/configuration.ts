@@ -1,4 +1,5 @@
 import {
+  AUTH_DUMMY_PASSWORD_HASH,
   AUTH_PASSWORD_MAX_LENGTH,
   AUTH_PASSWORD_MIN_LENGTH,
 } from '../common/constants/auth.constants.js';
@@ -54,11 +55,45 @@ export interface Argon2Config {
   parallelism: number;
 }
 
+export interface JwtConfig {
+  secret: string;
+  issuer: string;
+  audience: string;
+  accessTokenTtlSeconds: number;
+}
+
+export interface SessionConfig {
+  refreshIdleTtlDays: number;
+  absoluteTtlDays: number;
+  touchIntervalSeconds: number;
+  maxSessionsPerUser: number;
+}
+
+export type RefreshCookieSameSite = 'strict' | 'lax' | 'none';
+
+export interface RefreshCookieConfig {
+  enabled: boolean;
+  name: string;
+  path: string;
+  sameSite: RefreshCookieSameSite;
+  secure: boolean;
+}
+
+export type RateLimitStoreMode = 'memory' | 'postgres';
+
 export interface AuthConfig {
   passwordMinLength: number;
   passwordMaxLength: number;
   emailVerificationTtlHours: number;
   argon2: Argon2Config;
+  loginDummyHash: string;
+  jwt: JwtConfig;
+  session: SessionConfig;
+  refreshCookie: RefreshCookieConfig;
+  csrfSecret?: string;
+  trustedOrigins: string[];
+  rateLimitStore: RateLimitStoreMode;
+  rateLimitHashSecret?: string;
 }
 
 export interface Configuration {
@@ -128,6 +163,7 @@ export function configuration(): Configuration {
   const isProduction = nodeEnv === NodeEnvironment.Production;
   const isTest = nodeEnv === NodeEnvironment.Test;
   const configuredCorsOrigins = parseCorsOrigins(readOptionalString('CORS_ORIGINS'));
+  const cookieEnabled = readBoolean('AUTH_REFRESH_COOKIE_ENABLED', !isProduction);
 
   if (isProduction && configuredCorsOrigins.includes('*')) {
     throw new Error('CORS_ORIGINS must list explicit origins in production; "*" is not allowed.');
@@ -176,6 +212,33 @@ export function configuration(): Configuration {
         timeCost: readPositiveInteger('ARGON2_TIME_COST', 2),
         parallelism: readPositiveInteger('ARGON2_PARALLELISM', 1),
       },
+      loginDummyHash: readString('AUTH_LOGIN_DUMMY_HASH', AUTH_DUMMY_PASSWORD_HASH),
+      jwt: {
+        secret: readRequiredString('AUTH_JWT_SECRET'),
+        issuer: readString('AUTH_JWT_ISSUER', 'buildora'),
+        audience: readString('AUTH_JWT_AUDIENCE', 'buildora-api'),
+        accessTokenTtlSeconds: readPositiveInteger('AUTH_ACCESS_TOKEN_TTL_SECONDS', 900),
+      },
+      session: {
+        refreshIdleTtlDays: readPositiveInteger('AUTH_REFRESH_IDLE_TTL_DAYS', 30),
+        absoluteTtlDays: readPositiveInteger('AUTH_SESSION_ABSOLUTE_TTL_DAYS', 90),
+        touchIntervalSeconds: readPositiveInteger('AUTH_SESSION_TOUCH_INTERVAL_SECONDS', 300),
+        maxSessionsPerUser: readPositiveInteger('AUTH_MAX_SESSIONS_PER_USER', 10),
+      },
+      refreshCookie: {
+        enabled: cookieEnabled,
+        name: readString('AUTH_REFRESH_COOKIE_NAME', 'buildora_refresh'),
+        path: readString('AUTH_REFRESH_COOKIE_PATH', '/api/v1/auth'),
+        sameSite: readString('AUTH_REFRESH_COOKIE_SAME_SITE', 'strict') as RefreshCookieSameSite,
+        secure: readBoolean('AUTH_REFRESH_COOKIE_SECURE', true),
+      },
+      csrfSecret: readOptionalString('AUTH_CSRF_SECRET'),
+      trustedOrigins: parseCorsOrigins(
+        readOptionalString('AUTH_TRUSTED_ORIGINS') ??
+          readString('WEB_APP_URL', 'http://localhost:5173'),
+      ),
+      rateLimitStore: readString('AUTH_RATE_LIMIT_STORE', 'memory') as RateLimitStoreMode,
+      rateLimitHashSecret: readOptionalString('AUTH_RATE_LIMIT_HASH_SECRET'),
     },
   };
 }

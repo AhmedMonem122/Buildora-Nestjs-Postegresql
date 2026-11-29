@@ -7,6 +7,7 @@ describe('configuration', () => {
 
   it('maps validated environment variables into namespaced config', () => {
     vi.stubEnv('DATABASE_URL', 'postgresql://buildora:buildora@localhost:5432/buildora');
+    vi.stubEnv('AUTH_JWT_SECRET', 'test-only-jwt-secret-at-least-32-characters');
     vi.stubEnv('NODE_ENV', 'development');
     vi.stubEnv('PORT', '4000');
     vi.stubEnv('CORS_ORIGINS', 'https://app.buildora.test, https://admin.buildora.test');
@@ -22,10 +23,24 @@ describe('configuration', () => {
     ]);
     expect(config.swagger.enabled).toBe(true);
     expect(config.rateLimit).toEqual({ windowMs: 60_000, max: 100 });
+    expect(config.auth.jwt).toMatchObject({
+      issuer: 'buildora',
+      audience: 'buildora-api',
+      accessTokenTtlSeconds: 900,
+    });
+    expect(config.auth.session).toMatchObject({
+      refreshIdleTtlDays: 30,
+      absoluteTtlDays: 90,
+      maxSessionsPerUser: 10,
+    });
+    expect(config.auth.refreshCookie.enabled).toBe(true);
+    expect(config.auth.rateLimitStore).toBe('memory');
+    expect(config.auth.loginDummyHash).toMatch(/^\$argon2id\$/);
   });
 
   it('disables CORS origins and Swagger by default in production', () => {
     vi.stubEnv('DATABASE_URL', 'postgresql://buildora:buildora@localhost:5432/buildora');
+    vi.stubEnv('AUTH_JWT_SECRET', 'test-only-jwt-secret-at-least-32-characters');
     vi.stubEnv('NODE_ENV', 'production');
     vi.stubEnv('CORS_ORIGINS', '');
 

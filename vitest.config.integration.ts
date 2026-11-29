@@ -7,5 +7,8 @@ export default defineConfig({
     include: ['**/*.integration-spec.ts'],
     exclude: ['node_modules/**', 'dist/**', 'coverage/**'],
     setupFiles: [],
+    // Neon integration tests share one database and one small pool. Running
+    // files in parallel causes transaction-start timeouts and noisy cleanup.
+    fileParallelism: false,
   },
 });

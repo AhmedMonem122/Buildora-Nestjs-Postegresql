@@ -1,14 +1,42 @@
-import { ConflictException, Injectable } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  Injectable,
+  UnauthorizedException,
+} from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { ERROR_CODES } from '../../common/constants/error-codes.js';
 import { Prisma, type User } from '../../generated/prisma/client.js';
 import { PrismaService } from '../../infrastructure/database/prisma.service.js';
+import type { AuthConfig } from '../../config/configuration.js';
+import { AccessTokenService } from './access-token.service.js';
 import { AuthTokenService } from './auth-token.service.js';
+import { CsrfService } from './csrf.service.js';
+import { LoginUserDto } from './dto/login-user.dto.js';
+import { RegisterUserDto } from './dto/register-user.dto.js';
+import type { PublicUserDto } from './dto/public-user.dto.js';
 import { normalizeEmail } from './email-normalizer.js';
 import { PasswordHasher } from './password-hasher.js';
-import { normalizePassword } from './password-policy.js';
-import { RegisterUserDto } from './dto/register-user.dto.js';
+import {
+  normalizeLoginPassword,
+  normalizePassword,
+  PasswordPolicyError,
+} from './password-policy.js';
 import { toPublicUser } from './public-user.mapper.js';
-import type { PublicUserDto } from './dto/public-user.dto.js';
+import type { LoginSessionContext } from './session.service.js';
+import { SessionService } from './session.service.js';
+
+const INVALID_CREDENTIALS_MESSAGE = 'Invalid email or password.';
+
+export interface LoginResult {
+  user: PublicUserDto;
+  accessToken: string;
+  refreshToken: string;
+  csrfToken?: string;
+  expiresIn: number;
+  idleTtlSeconds: number;
+}
 
 function mentionsEmail(value: unknown, depth = 0): boolean {
   if (depth > 6) {
@@ -44,11 +72,19 @@ function isEmailUniqueViolation(error: unknown): boolean {
 
 @Injectable()
 export class AuthService {
+  private readonly cookieMode: boolean;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly passwordHasher: PasswordHasher,
     private readonly authTokenService: AuthTokenService,
-  ) {}
+    private readonly sessionService: SessionService,
+    private readonly accessTokenService: AccessTokenService,
+    private readonly csrfService: CsrfService,
+    configService: ConfigService,
+  ) {
+    this.cookieMode = configService.getOrThrow<AuthConfig>('auth').refreshCookie.enabled;
+  }
 
   async register(dto: RegisterUserDto): Promise<PublicUserDto> {
     const email = normalizeEmail(dto.email);
@@ -86,5 +122,130 @@ export class AuthService {
     }
 
     return toPublicUser(createdUser);
+  }
+
+  /**
+   * §12.2 login. The account lookup happens before the transaction; the
+   * authoritative status and password checks happen under the users FOR UPDATE
+   * lock, followed by users -> auth_tokens (only on reactivation) -> sessions
+   * -> session_tokens writes.
+   */
+  async login(dto: LoginUserDto, context: LoginSessionContext = {}): Promise<LoginResult> {
+    let password: string;
+
+    try {
+      password = normalizeLoginPassword(dto.password);
+    } catch (error) {
+      if (error instanceof PasswordPolicyError) {
+        throw new BadRequestException({
+          code: ERROR_CODES.PASSWORD_POLICY_VIOLATION,
+          message: 'Password does not satisfy the password policy.',
+        });
+      }
+
+      throw error;
+    }
+
+    const email = normalizeEmail(dto.email);
+    const candidate = await this.prisma.user.findUnique({
+      where: { email },
+      select: { id: true },
+    });
+
+    if (!candidate) {
+      await this.passwordHasher.verifyAgainstDummyHash(password);
+      throw this.invalidCredentials();
+    }
+
+    const refreshToken = this.sessionService.createRefreshToken();
+
+    const transactionResult = await this.prisma.$transaction(async (tx) => {
+      const lockedRows = await tx.$queryRaw<Array<{ id: string }>>`
+        SELECT id FROM users WHERE id = ${candidate.id}::uuid FOR UPDATE
+      `;
+
+      if (lockedRows.length === 0) {
+        throw this.invalidCredentials();
+      }
+
+      const user = await tx.user.findUnique({ where: { id: candidate.id } });
+
+      if (!user) {
+        throw this.invalidCredentials();
+      }
+
+      const passwordMatches = await this.passwordHasher.verifyLogin(user.passwordHash, password);
+
+      if (!passwordMatches) {
+        throw this.invalidCredentials();
+      }
+
+      if (user.status === 'SUSPENDED') {
+        throw new ForbiddenException({
+          code: ERROR_CODES.ACCOUNT_SUSPENDED,
+          message: 'This account is suspended.',
+        });
+      }
+
+      const reactivating = user.status === 'INACTIVE';
+
+      if (reactivating) {
+        const updated = await tx.user.updateMany({
+          where: { id: user.id, status: 'INACTIVE' },
+          data: { status: 'ACTIVE', deactivatedAt: null },
+        });
+
+        if (updated.count !== 1) {
+          throw this.invalidCredentials();
+        }
+
+        await this.authTokenService.revokeLiveTokens(user.id, tx);
+      }
+
+      // §12.2 order: sessions and their first token are created before the
+      // final users write that records lastLoginAt.
+      const created = await this.sessionService.createLoginSession(
+        tx,
+        user.id,
+        refreshToken,
+        context,
+      );
+      await tx.user.update({
+        where: { id: user.id },
+        data: { lastLoginAt: created.session.lastActiveAt },
+      });
+
+      const csrfToken = this.cookieMode
+        ? this.csrfService.derive(created.session.id, created.token.id)
+        : undefined;
+
+      return {
+        user: toPublicUser({ ...user, status: reactivating ? 'ACTIVE' : user.status }),
+        sessionId: created.session.id,
+        csrfToken,
+        idleTtlSeconds: created.idleTtlSeconds,
+      };
+    });
+
+    const accessToken = await this.accessTokenService.issue(
+      transactionResult.user.id,
+      transactionResult.sessionId,
+    );
+
+    return {
+      user: transactionResult.user,
+      accessToken: accessToken.token,
+      refreshToken,
+      csrfToken: transactionResult.csrfToken,
+      expiresIn: accessToken.expiresIn,
+      idleTtlSeconds: transactionResult.idleTtlSeconds,
+    };
+  }
+
+  private invalidCredentials(): UnauthorizedException {
+    return new UnauthorizedException({
+      code: ERROR_CODES.INVALID_CREDENTIALS,
+      message: INVALID_CREDENTIALS_MESSAGE,
+    });
   }
 }

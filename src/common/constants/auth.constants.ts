@@ -5,7 +5,21 @@
 export const AUTH_PASSWORD_MIN_LENGTH = 12;
 export const AUTH_PASSWORD_MAX_LENGTH = 128;
 
+/**
+ * Preconfigured Argon2id hash for unknown-email login attempts. It is the hash
+ * of a discarded dummy value with the default §15 costs, never of a real
+ * credential. `AUTH_LOGIN_DUMMY_HASH` may override it when costs are changed.
+ */
+export const AUTH_DUMMY_PASSWORD_HASH =
+  '$argon2id$v=19$m=19456,t=2,p=1$b1gyyH+JELq4euj5eeu7dg$lQJAADlgPOFt00imN+JwKdtc7d/nF0XcM+qrcAwSr94';
+
 export const AUTH_REGISTER_RATE_LIMIT = {
   limit: 5,
   windowMs: 15 * 60_000,
 } as const;
+
+/** §12.10: both login dimensions are cumulative and use the same window. */
+export const AUTH_LOGIN_RATE_LIMITS = [
+  { scope: 'login-ip', subject: 'ip', limit: 10, windowMs: 15 * 60_000 },
+  { scope: 'login-email', subject: 'body.email', limit: 5, windowMs: 15 * 60_000 },
+] as const;

@@ -1,4 +1,9 @@
-import { isPasswordPolicyValid, normalizePassword } from './password-policy.js';
+import {
+  isLoginPasswordValid,
+  isPasswordPolicyValid,
+  normalizeLoginPassword,
+  normalizePassword,
+} from './password-policy.js';
 
 describe('password policy', () => {
   it('accepts exactly 12 and 128 code points', () => {
@@ -33,5 +38,16 @@ describe('password policy', () => {
   it('rejects non-string values', () => {
     expect(isPasswordPolicyValid(undefined)).toBe(false);
     expect(isPasswordPolicyValid(123)).toBe(false);
+  });
+
+  it('applies only the maximum code-point cap to login input', () => {
+    expect(normalizeLoginPassword('short')).toBe('short');
+    expect(normalizeLoginPassword('e\u0301'.repeat(128))).toBe('é'.repeat(128));
+    expect(isLoginPasswordValid('a'.repeat(129))).toBe(false);
+    expect(isLoginPasswordValid('\u{1F600}'.repeat(129))).toBe(false);
+  });
+
+  it('normalizes login input to NFC without trimming', () => {
+    expect(normalizeLoginPassword('  e\u0301  ')).toBe('  é  ');
   });
 });
