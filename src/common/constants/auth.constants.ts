@@ -39,6 +39,15 @@ export const AUTH_REFRESH_RATE_LIMITS = [
 ] as const;
 
 /**
+ * §12.10: CSRF recovery is bounded by IP and by the session owning the presented
+ * refresh cookie. The lookup is read-only and never authorizes the token.
+ */
+export const AUTH_CSRF_RATE_LIMITS = [
+  { scope: 'csrf-ip', subject: 'ip', limit: 60, windowMs: 60_000 },
+  { scope: 'csrf-session', subject: 'session-token', limit: 30, windowMs: 60_000 },
+] as const;
+
+/**
  * §12.10: both logout routes are cumulative 30/min per IP and 30/min per
  * authenticated user. The user subject comes only from the verified guard
  * context, never from a request body.

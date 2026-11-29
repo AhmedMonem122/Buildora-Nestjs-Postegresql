@@ -223,6 +223,28 @@ export class RefreshTokenService {
     throw this.invalidRefreshToken();
   }
 
+  /**
+   * §12.1/§14: recover the CSRF token bound to the refresh cookie's current,
+   * unconsumed token. This is a read-only lookup: it never rotates, consumes,
+   * touches, or revokes state, and every unusable token state is reported with
+   * the endpoint's uniform INVALID_REFRESH_TOKEN response.
+   */
+  async recoverCsrfToken(rawToken: string): Promise<string> {
+    if (!this.cookieMode) {
+      throw this.invalidRefreshToken();
+    }
+
+    this.assertWellFormed(rawToken);
+
+    const candidate = await this.findToken(hashToken(rawToken));
+
+    if (!candidate || this.classify(candidate, new Date()) !== 'VALID') {
+      throw this.invalidRefreshToken();
+    }
+
+    return this.csrfService.derive(candidate.sessionId, candidate.id);
+  }
+
   private assertWellFormed(rawToken: string): void {
     if (typeof rawToken !== 'string' || !OPAQUE_REFRESH_TOKEN_PATTERN.test(rawToken)) {
       throw this.invalidRefreshToken();

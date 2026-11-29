@@ -385,4 +385,75 @@ describe('RefreshTokenService', () => {
       oldTokenHash,
     );
   });
+
+  describe('CSRF recovery', () => {
+    it('derives the token from the owning session and current token id without writes', async () => {
+      const h = createHarness();
+
+      await expect(h.service.recoverCsrfToken(rawToken)).resolves.toBe('derived-csrf');
+
+      expect(h.prisma.sessionToken.findUnique).toHaveBeenCalledWith({
+        where: { tokenHash: oldTokenHash },
+        include: { session: true },
+      });
+      expect(h.csrfService.derive).toHaveBeenCalledWith('session-id', 'token-id');
+      expect(h.prisma.$transaction).not.toHaveBeenCalled();
+      expect(h.tx.sessionToken.create).not.toHaveBeenCalled();
+      expect(h.tx.sessionToken.updateMany).not.toHaveBeenCalled();
+      expect(h.tx.session.update).not.toHaveBeenCalled();
+      expect(h.tx.session.updateMany).not.toHaveBeenCalled();
+      expect(h.accessTokenService.issue).not.toHaveBeenCalled();
+      expect(h.recorder.recordRefreshTokenReuse).not.toHaveBeenCalled();
+    });
+
+    it('maps every unusable token state to INVALID_REFRESH_TOKEN without deriving', async () => {
+      const cases = [
+        { label: 'unknown', presented: rawToken, h: createHarness({ token: null }) },
+        {
+          label: 'consumed',
+          presented: rawToken,
+          h: createHarness({ token: makeToken({ consumedAt: new Date(Date.now() - 1_000) }) }),
+        },
+        {
+          label: 'revoked session',
+          presented: rawToken,
+          h: createHarness({
+            token: makeToken({}, { revokedAt: new Date(Date.now() - 1_000) }),
+          }),
+        },
+        {
+          label: 'expired token',
+          presented: rawToken,
+          h: createHarness({ token: makeToken({ expiresAt: new Date(Date.now() - 1_000) }) }),
+        },
+      ];
+
+      for (const { presented, h } of cases) {
+        await expect(h.service.recoverCsrfToken(presented)).rejects.toMatchObject({
+          response: { code: ERROR_CODES.INVALID_REFRESH_TOKEN },
+        });
+        expect(h.csrfService.derive).not.toHaveBeenCalled();
+        expect(h.prisma.$transaction).not.toHaveBeenCalled();
+        expect(h.recorder.recordRefreshTokenReuse).not.toHaveBeenCalled();
+      }
+
+      const malformed = createHarness();
+
+      await expect(malformed.service.recoverCsrfToken('not-a-token')).rejects.toMatchObject({
+        response: { code: ERROR_CODES.INVALID_REFRESH_TOKEN },
+      });
+      expect(malformed.prisma.sessionToken.findUnique).not.toHaveBeenCalled();
+      expect(malformed.csrfService.derive).not.toHaveBeenCalled();
+    });
+
+    it('rejects recovery in body mode before reading any credential', async () => {
+      const h = createHarness({ cookieMode: false });
+
+      await expect(h.service.recoverCsrfToken(rawToken)).rejects.toMatchObject({
+        response: { code: ERROR_CODES.INVALID_REFRESH_TOKEN },
+      });
+      expect(h.prisma.sessionToken.findUnique).not.toHaveBeenCalled();
+      expect(h.csrfService.derive).not.toHaveBeenCalled();
+    });
+  });
 });

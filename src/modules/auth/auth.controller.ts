@@ -2,6 +2,7 @@ import {
   BadRequestException,
   Body,
   Controller,
+  Get,
   HttpCode,
   HttpStatus,
   Post,
@@ -27,6 +28,7 @@ import { AllowRevokedSession } from '../../common/auth/allow-revoked-session.dec
 import type { AuthenticatedUser } from '../../common/auth/authenticated-user.interface.js';
 import { CurrentUser } from '../../common/auth/current-user.decorator.js';
 import {
+  AUTH_CSRF_RATE_LIMITS,
   AUTH_FORGOT_PASSWORD_RATE_LIMITS,
   AUTH_LOGIN_RATE_LIMITS,
   AUTH_LOGOUT_RATE_LIMITS,
@@ -67,6 +69,10 @@ import {
 
 interface RegisterResponse {
   user: PublicUserDto;
+}
+
+interface CsrfResponse {
+  csrfToken: string;
 }
 
 interface CookieModeLoginResponse {
@@ -478,6 +484,43 @@ export class AuthController {
       refreshToken: result.refreshToken,
       expiresIn: result.expiresIn,
     };
+  }
+
+  @Public()
+  @FailClosedRateLimit()
+  @RateLimitTargets(AUTH_CSRF_RATE_LIMITS)
+  @Get('csrf')
+  @ApiOperation({
+    summary: 'Recover the cookie-mode CSRF token',
+    description:
+      'Read-only bootstrap for cookie-authenticated clients after a reload. Uses the current unconsumed refresh cookie, requires no CSRF header and no access token, changes no state, and issues no credentials.',
+  })
+  @ApiOkResponse({
+    description: 'The current session-bound CSRF token was recovered.',
+    schema: { example: { success: true, data: { csrfToken: '<session-bound-csrf-token>' } } },
+  })
+  @ApiUnauthorizedResponse({
+    description:
+      'The refresh cookie is absent, malformed, unknown, expired, revoked, or already consumed.',
+    schema: {
+      example: {
+        success: false,
+        error: { code: 'INVALID_REFRESH_TOKEN', message: 'The refresh token is invalid.' },
+      },
+    },
+  })
+  async csrf(@Req() request: Request): Promise<CsrfResponse> {
+    if (!this.authCookieService.enabled) {
+      throw this.invalidRefreshToken();
+    }
+
+    const presentedToken = readCookieValue(request, this.authCookieService.cookieName);
+
+    if (!presentedToken) {
+      throw this.invalidRefreshToken();
+    }
+
+    return { csrfToken: await this.refreshTokenService.recoverCsrfToken(presentedToken) };
   }
 
   @ApiBearerAuth()
