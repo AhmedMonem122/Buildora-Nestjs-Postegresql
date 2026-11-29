@@ -13,6 +13,7 @@ import {
 import type { Request, Response } from 'express';
 import {
   ApiBadRequestResponse,
+  ApiBearerAuth,
   ApiConflictResponse,
   ApiCreatedResponse,
   ApiForbiddenResponse,
@@ -21,8 +22,12 @@ import {
   ApiTags,
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
+import { AllowRevokedSession } from '../../common/auth/allow-revoked-session.decorator.js';
+import type { AuthenticatedUser } from '../../common/auth/authenticated-user.interface.js';
+import { CurrentUser } from '../../common/auth/current-user.decorator.js';
 import {
   AUTH_LOGIN_RATE_LIMITS,
+  AUTH_LOGOUT_RATE_LIMITS,
   AUTH_REFRESH_RATE_LIMITS,
   AUTH_REGISTER_RATE_LIMIT,
 } from '../../common/constants/auth.constants.js';
@@ -36,6 +41,7 @@ import {
 import { AuthCookieService } from './auth-cookie.service.js';
 import { AuthService } from './auth.service.js';
 import { CsrfGuard } from './csrf.guard.js';
+import { LogoutService } from './logout.service.js';
 import { LoginUserDto } from './dto/login-user.dto.js';
 import { PublicUserDto } from './dto/public-user.dto.js';
 import { RefreshTokenDto } from './dto/refresh-token.dto.js';
@@ -81,6 +87,14 @@ interface BodyModeRefreshResponse {
 
 type RefreshResponse = CookieModeRefreshResponse | BodyModeRefreshResponse;
 
+interface LogoutResponse {
+  loggedOut: true;
+}
+
+interface LogoutAllResponse {
+  revokedSessions: number;
+}
+
 @ApiTags('Auth')
 @Controller('auth')
 export class AuthController {
@@ -88,6 +102,7 @@ export class AuthController {
     private readonly authService: AuthService,
     private readonly authCookieService: AuthCookieService,
     private readonly refreshTokenService: RefreshTokenService,
+    private readonly logoutService: LogoutService,
   ) {}
 
   @Public()
@@ -318,6 +333,81 @@ export class AuthController {
       refreshToken: result.refreshToken,
       expiresIn: result.expiresIn,
     };
+  }
+
+  @ApiBearerAuth()
+  @AllowRevokedSession()
+  @FailClosedRateLimit()
+  @RateLimitTargets(AUTH_LOGOUT_RATE_LIMITS)
+  @Post('logout')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Log out the current session',
+    description:
+      'Revokes the session named by the verified Bearer access token and all its unconsumed refresh tokens. Idempotent while the access token is signature-valid and unexpired; no security event or new credential is produced.',
+  })
+  @ApiOkResponse({
+    description: 'The current session was logged out.',
+    schema: { example: { success: true, data: { loggedOut: true } } },
+  })
+  @ApiUnauthorizedResponse({
+    description: 'The access token or its session is invalid.',
+    schema: {
+      example: {
+        success: false,
+        error: { code: 'INVALID_ACCESS_TOKEN', message: 'The access token is invalid.' },
+      },
+    },
+  })
+  async logout(
+    @CurrentUser() user: AuthenticatedUser,
+    @Res({ passthrough: true }) response: Response,
+  ): Promise<LogoutResponse> {
+    await this.logoutService.logout(user.userId, user.sessionId);
+
+    if (this.authCookieService.enabled) {
+      this.authCookieService.clearRefreshToken(response);
+    }
+
+    return { loggedOut: true };
+  }
+
+  @ApiBearerAuth()
+  @FailClosedRateLimit()
+  @RateLimitTargets(AUTH_LOGOUT_RATE_LIMITS)
+  @Post('logout-all')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Log out every session for the authenticated user',
+    description:
+      'Atomically revokes every non-revoked session of the verified access-token subject and all unconsumed refresh tokens. Requires a live session; repeated calls with a revoked session return 401 SESSION_REVOKED.',
+  })
+  @ApiOkResponse({
+    description: 'All sessions belonging to the authenticated user were revoked.',
+    schema: { example: { success: true, data: { revokedSessions: 2 } } },
+  })
+  @ApiUnauthorizedResponse({
+    description: 'The access token or its session is no longer active.',
+    schema: {
+      example: {
+        success: false,
+        error: { code: 'SESSION_REVOKED', message: 'The session is no longer active.' },
+      },
+    },
+  })
+  async logoutAll(
+    @CurrentUser() user: AuthenticatedUser,
+    @Res({ passthrough: true }) response: Response,
+  ): Promise<LogoutAllResponse> {
+    const revokedSessions = await this.logoutService.logoutAll(user.userId, user.sessionId);
+
+    // The current session is included in the revoked set; removing the stale
+    // browser credential is hygiene only and never authorizes the request.
+    if (this.authCookieService.enabled) {
+      this.authCookieService.clearRefreshToken(response);
+    }
+
+    return { revokedSessions };
   }
 
   private validationError(): BadRequestException {

@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { LoggerModule } from 'nestjs-pino';
+import { JwtAuthGuard } from './common/auth/jwt-auth.guard.js';
 import { AllExceptionsFilter } from './common/filters/all-exceptions.filter.js';
 import { ApiResponseInterceptor } from './common/interceptors/api-response.interceptor.js';
 import { RateLimitGuard } from './common/rate-limit/rate-limit.guard.js';
@@ -52,6 +53,9 @@ const nodeEnvironment = process.env.NODE_ENV ?? 'development';
         return auth.rateLimitStore === 'postgres' ? postgresStore : memoryStore;
       },
     },
+    // Authentication runs first so per-user rate-limit subjects come from the
+    // verified guard context rather than an untrusted request body.
+    { provide: APP_GUARD, useClass: JwtAuthGuard },
     { provide: APP_GUARD, useClass: RateLimitGuard },
     { provide: APP_INTERCEPTOR, useClass: ApiResponseInterceptor },
     { provide: APP_FILTER, useClass: AllExceptionsFilter },

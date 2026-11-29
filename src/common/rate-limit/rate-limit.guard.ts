@@ -12,6 +12,7 @@ import { Reflector } from '@nestjs/core';
 import type { Request, Response } from 'express';
 import type { AuthConfig, RateLimitConfig } from '../../config/configuration.js';
 import { PrismaService } from '../../infrastructure/database/prisma.service.js';
+import type { AuthenticatedUser } from '../auth/authenticated-user.interface.js';
 import { hashToken } from '../../modules/auth/auth-token.service.js';
 import { normalizeEmail } from '../../modules/auth/email-normalizer.js';
 import { extractRefreshToken } from '../../modules/auth/refresh-credential.js';
@@ -195,6 +196,12 @@ export class RateLimitGuard implements CanActivate {
 
     if (subject === 'session-token') {
       return this.resolveSessionSubject(request);
+    }
+
+    if (subject === 'auth.user') {
+      const user = (request as Request & { user?: AuthenticatedUser }).user;
+
+      return user?.userId ?? 'unauthenticated';
     }
 
     const rawEmail = (request.body as { email?: unknown } | undefined)?.email;

@@ -1,8 +1,10 @@
+import { createHmac } from 'node:crypto';
 import { HttpException, HttpStatus, type ExecutionContext } from '@nestjs/common';
 import type { ConfigService } from '@nestjs/config';
 import type { Reflector } from '@nestjs/core';
+import type { AuthenticatedUser } from '../auth/authenticated-user.interface.js';
 import { hashToken } from '../../modules/auth/auth-token.service.js';
-import { AUTH_REFRESH_RATE_LIMITS } from '../constants/auth.constants.js';
+import { AUTH_LOGOUT_RATE_LIMITS, AUTH_REFRESH_RATE_LIMITS } from '../constants/auth.constants.js';
 import {
   FAIL_CLOSED_RATE_LIMIT_METADATA_KEY,
   RATE_LIMIT_METADATA_KEY,
@@ -31,11 +33,13 @@ function createContext(
   type: 'http' | 'rpc',
   response: ResponseMock,
   body: Record<string, unknown> = {},
+  user?: AuthenticatedUser,
 ): ExecutionContext {
   const request = {
     ip: '203.0.113.7',
     socket: { remoteAddress: '203.0.113.7' },
     body,
+    ...(user ? { user } : {}),
   };
 
   return {
@@ -225,6 +229,40 @@ describe('RateLimitGuard', () => {
       { scope: 'refresh-ip', limit: 30, windowMs: 60_000 },
       { scope: 'refresh-session', limit: 30, windowMs: 60_000 },
     ]);
+  });
+
+  it('applies the cumulative 30/min logout limits to IP and verified user', async () => {
+    const { guard, consume } = createGuard({
+      [RATE_LIMIT_TARGETS_METADATA_KEY]: AUTH_LOGOUT_RATE_LIMITS,
+    });
+    const user: AuthenticatedUser = {
+      userId: 'user-id',
+      sessionId: 'session-id',
+    };
+
+    await guard.canActivate(
+      createContext(
+        'http',
+        { setHeader: vi.fn() },
+        { userId: 'spoofed-user', sessionId: 'spoofed-session' },
+        user,
+      ),
+    );
+
+    expect(consume).toHaveBeenCalledTimes(2);
+
+    const keys = consume.mock.calls.map((call: [string, number, number]) => call[0]);
+
+    const expectedUserKey = `logout-user:60000:${createHmac(
+      'sha256',
+      'test-only-rate-limit-secret-32-chars',
+    )
+      .update('user-id')
+      .digest('hex')}`;
+
+    expect(keys.some((key: string) => key.startsWith('logout-ip:60000:'))).toBe(true);
+    expect(keys).toContain(expectedUserKey);
+    expect(consume.mock.calls.every((call: [string, number]) => call[1] === 30)).toBe(true);
   });
 
   it('fails closed with 503 on credential routes when the store throws', async () => {

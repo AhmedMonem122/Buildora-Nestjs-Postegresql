@@ -6,6 +6,7 @@ import { AuthService } from './auth.service.js';
 import { AuthTokenService } from './auth-token.service.js';
 import { CsrfGuard } from './csrf.guard.js';
 import { CsrfService } from './csrf.service.js';
+import { LogoutService } from './logout.service.js';
 import { PasswordHasher } from './password-hasher.js';
 import { RefreshTokenService } from './refresh-token.service.js';
 import { SecurityEventRecorder } from './security-event.recorder.js';
@@ -22,6 +23,7 @@ import { SessionService } from './session.service.js';
     CsrfService,
     AuthCookieService,
     RefreshTokenService,
+    LogoutService,
     SecurityEventRecorder,
     CsrfGuard,
   ],

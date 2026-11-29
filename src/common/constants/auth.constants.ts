@@ -33,3 +33,13 @@ export const AUTH_REFRESH_RATE_LIMITS = [
   { scope: 'refresh-ip', subject: 'ip', limit: 30, windowMs: 60_000 },
   { scope: 'refresh-session', subject: 'session-token', limit: 30, windowMs: 60_000 },
 ] as const;
+
+/**
+ * §12.10: both logout routes are cumulative 30/min per IP and 30/min per
+ * authenticated user. The user subject comes only from the verified guard
+ * context, never from a request body.
+ */
+export const AUTH_LOGOUT_RATE_LIMITS = [
+  { scope: 'logout-ip', subject: 'ip', limit: 30, windowMs: 60_000 },
+  { scope: 'logout-user', subject: 'auth.user', limit: 30, windowMs: 60_000 },
+] as const;
