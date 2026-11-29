@@ -10,6 +10,7 @@ import { ERROR_CODES } from '../../common/constants/error-codes.js';
 import { Prisma, type User } from '../../generated/prisma/client.js';
 import { PrismaService } from '../../infrastructure/database/prisma.service.js';
 import type { AuthConfig } from '../../config/configuration.js';
+import { EmailService } from '../../infrastructure/email/email.service.js';
 import { AccessTokenService } from './access-token.service.js';
 import { AuthTokenService } from './auth-token.service.js';
 import { CsrfService } from './csrf.service.js';
@@ -81,6 +82,7 @@ export class AuthService {
     private readonly sessionService: SessionService,
     private readonly accessTokenService: AccessTokenService,
     private readonly csrfService: CsrfService,
+    private readonly emailService: EmailService,
     configService: ConfigService,
   ) {
     this.cookieMode = configService.getOrThrow<AuthConfig>('auth').refreshCookie.enabled;
@@ -92,9 +94,10 @@ export class AuthService {
     const passwordHash = await this.passwordHasher.hash(normalizedPassword);
 
     let createdUser: User;
+    let verificationToken: string;
 
     try {
-      createdUser = await this.prisma.$transaction(async (tx) => {
+      const registration = await this.prisma.$transaction(async (tx) => {
         const user = await tx.user.create({
           data: {
             email,
@@ -106,10 +109,13 @@ export class AuthService {
 
         // users -> auth_tokens: the new user row is inserted first in this
         // transaction, so no later-level lock can precede a user lock.
-        await this.authTokenService.issueEmailVerification(user.id, tx);
+        const verification = await this.authTokenService.issueEmailVerification(user.id, tx);
 
-        return user;
+        return { user, verification };
       });
+
+      createdUser = registration.user;
+      verificationToken = registration.verification.token;
     } catch (error) {
       if (isEmailUniqueViolation(error)) {
         throw new ConflictException({
@@ -120,6 +126,15 @@ export class AuthService {
 
       throw error;
     }
+
+    // §4.1/§16: no network call holds the transaction. Delivery failures are
+    // handled by EmailService and never change the committed registration or
+    // its response.
+    await this.emailService.sendEmailVerification({
+      userId: createdUser.id,
+      email: createdUser.email,
+      token: verificationToken,
+    });
 
     return toPublicUser(createdUser);
   }

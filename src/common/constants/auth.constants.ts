@@ -13,10 +13,14 @@ export const AUTH_PASSWORD_MAX_LENGTH = 128;
 export const AUTH_DUMMY_PASSWORD_HASH =
   '$argon2id$v=19$m=19456,t=2,p=1$b1gyyH+JELq4euj5eeu7dg$lQJAADlgPOFt00imN+JwKdtc7d/nF0XcM+qrcAwSr94';
 
-export const AUTH_REGISTER_RATE_LIMIT = {
-  limit: 5,
-  windowMs: 15 * 60_000,
-} as const;
+/**
+ * §12.10: registration email delivery is bounded by both the 15-minute and
+ * daily IP windows. Both counters are cumulative.
+ */
+export const AUTH_REGISTER_RATE_LIMITS = [
+  { scope: 'register-ip', subject: 'ip', limit: 5, windowMs: 15 * 60_000 },
+  { scope: 'register-ip-day', subject: 'ip', limit: 20, windowMs: 24 * 60 * 60_000 },
+] as const;
 
 /** §12.10: both login dimensions are cumulative and use the same window. */
 export const AUTH_LOGIN_RATE_LIMITS = [
@@ -42,4 +46,13 @@ export const AUTH_REFRESH_RATE_LIMITS = [
 export const AUTH_LOGOUT_RATE_LIMITS = [
   { scope: 'logout-ip', subject: 'ip', limit: 30, windowMs: 60_000 },
   { scope: 'logout-user', subject: 'auth.user', limit: 30, windowMs: 60_000 },
+] as const;
+
+/**
+ * §12.10: verification attempts are bounded by IP and by the SHA-256 hash of
+ * the presented token. The raw token never reaches the counter key.
+ */
+export const AUTH_VERIFY_EMAIL_RATE_LIMITS = [
+  { scope: 'verify-email-ip', subject: 'ip', limit: 10, windowMs: 15 * 60_000 },
+  { scope: 'verify-email-token', subject: 'body.token', limit: 10, windowMs: 15 * 60_000 },
 ] as const;

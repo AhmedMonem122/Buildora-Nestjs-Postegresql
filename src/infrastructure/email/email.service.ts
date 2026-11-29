@@ -1,0 +1,72 @@
+import { Inject, Injectable } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { PinoLogger } from 'nestjs-pino';
+import type { EmailConfig } from '../../config/configuration.js';
+import { EmailDeliveryError } from './email-delivery.error.js';
+import { EMAIL_PROVIDER, type EmailMessage, type EmailProvider } from './email.provider.js';
+import {
+  buildEmailVerificationTemplate,
+  buildVerificationUrl,
+  EMAIL_VERIFICATION_TAG,
+} from './templates/email-verification.js';
+
+export interface SendEmailVerificationInput {
+  userId: string;
+  email: string;
+  token: string;
+}
+
+/**
+ * Owns email templates and delivery orchestration (§16). Provider failures are
+ * logged here and never change the committed registration or its response.
+ */
+@Injectable()
+export class EmailService {
+  private readonly config: EmailConfig;
+
+  constructor(
+    @Inject(EMAIL_PROVIDER) private readonly provider: EmailProvider,
+    configService: ConfigService,
+    private readonly logger: PinoLogger,
+  ) {
+    this.config = configService.getOrThrow<EmailConfig>('email');
+    this.logger.setContext(EmailService.name);
+  }
+
+  async sendEmailVerification(input: SendEmailVerificationInput): Promise<void> {
+    const verificationUrl = buildVerificationUrl(this.config.webAppUrl, input.token);
+    const template = buildEmailVerificationTemplate(verificationUrl);
+    const message: EmailMessage = {
+      to: { email: input.email },
+      subject: template.subject,
+      html: template.html,
+      text: template.text,
+      tags: [EMAIL_VERIFICATION_TAG],
+    };
+
+    try {
+      await this.provider.send(message);
+    } catch (error) {
+      this.logDeliveryFailure(error, input.userId, EMAIL_VERIFICATION_TAG);
+    }
+  }
+
+  private logDeliveryFailure(error: unknown, userId: string, templateTag: string): void {
+    const deliveryError =
+      error instanceof EmailDeliveryError
+        ? error
+        : new EmailDeliveryError({ provider: this.config.provider, attemptCount: 1 });
+
+    this.logger.error(
+      {
+        event: 'email.delivery_failed',
+        provider: deliveryError.provider,
+        httpStatus: deliveryError.status ?? null,
+        templateTag,
+        attemptCount: deliveryError.attemptCount,
+        userId,
+      },
+      'Email delivery failed.',
+    );
+  }
+}

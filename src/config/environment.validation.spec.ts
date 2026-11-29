@@ -108,6 +108,48 @@ describe('validateEnvironment', () => {
         AUTH_RATE_LIMIT_STORE: 'postgres',
         AUTH_RATE_LIMIT_HASH_SECRET: 'test-only-rate-limit-secret-32-chars',
       }),
+    ).toThrow(/EMAIL_PROVIDER/);
+
+    expect(() =>
+      validateEnvironment({
+        ...production,
+        AUTH_RATE_LIMIT_STORE: 'postgres',
+        AUTH_RATE_LIMIT_HASH_SECRET: 'test-only-rate-limit-secret-32-chars',
+        EMAIL_PROVIDER: 'brevo',
+        BREVO_API_KEY: 'test-only-brevo-key',
+        EMAIL_FROM_ADDRESS: 'no-reply@example.test',
+      }),
     ).not.toThrow();
+  });
+
+  it('requires Brevo credentials and rejects console email in production', () => {
+    expect(() => validateEnvironment({ ...REQUIRED_ENV, EMAIL_PROVIDER: 'brevo' })).toThrow(
+      /BREVO_API_KEY/,
+    );
+
+    expect(() =>
+      validateEnvironment({
+        ...REQUIRED_ENV,
+        NODE_ENV: 'production',
+        AUTH_REFRESH_COOKIE_ENABLED: 'false',
+        AUTH_RATE_LIMIT_STORE: 'postgres',
+        AUTH_RATE_LIMIT_HASH_SECRET: 'test-only-rate-limit-secret-32-chars',
+      }),
+    ).toThrow(/EMAIL_PROVIDER=brevo/);
+  });
+
+  it('enforces the documented email timeout, retry, and URL bounds', () => {
+    expect(() => validateEnvironment({ ...REQUIRED_ENV, EMAIL_TIMEOUT_MS: '999' })).toThrow(
+      /EMAIL_TIMEOUT_MS/,
+    );
+    expect(() => validateEnvironment({ ...REQUIRED_ENV, EMAIL_RETRY_ATTEMPTS: '-1' })).toThrow(
+      /EMAIL_RETRY_ATTEMPTS/,
+    );
+    expect(() => validateEnvironment({ ...REQUIRED_ENV, EMAIL_RETRY_BASE_DELAY_MS: '99' })).toThrow(
+      /EMAIL_RETRY_BASE_DELAY_MS/,
+    );
+    expect(() =>
+      validateEnvironment({ ...REQUIRED_ENV, WEB_APP_URL: 'https://app.example.test/path' }),
+    ).toThrow(/WEB_APP_URL/);
   });
 });

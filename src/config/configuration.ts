@@ -82,6 +82,19 @@ export interface RefreshCookieConfig {
 
 export type RateLimitStoreMode = 'memory' | 'postgres';
 
+export type EmailProviderMode = 'console' | 'brevo';
+
+export interface EmailConfig {
+  provider: EmailProviderMode;
+  brevoApiKey?: string;
+  fromAddress?: string;
+  fromName: string;
+  timeoutMs: number;
+  retryAttempts: number;
+  retryBaseDelayMs: number;
+  webAppUrl: string;
+}
+
 export interface AuthConfig {
   passwordMinLength: number;
   passwordMaxLength: number;
@@ -105,6 +118,7 @@ export interface Configuration {
   logging: LoggingConfig;
   rateLimit: RateLimitConfig;
   auth: AuthConfig;
+  email: EmailConfig;
 }
 
 const DEVELOPMENT_CORS_ORIGINS = ['http://localhost:3000', 'http://localhost:5173'];
@@ -134,6 +148,13 @@ function readPositiveInteger(key: string, fallback: number): number {
   const parsedValue = rawValue ? Number(rawValue) : Number.NaN;
 
   return Number.isInteger(parsedValue) && parsedValue > 0 ? parsedValue : fallback;
+}
+
+function readNonNegativeInteger(key: string, fallback: number): number {
+  const rawValue = process.env[key];
+  const parsedValue = rawValue ? Number(rawValue) : Number.NaN;
+
+  return Number.isInteger(parsedValue) && parsedValue >= 0 ? parsedValue : fallback;
 }
 
 function readBoolean(key: string, fallback: boolean): boolean {
@@ -241,6 +262,16 @@ export function configuration(): Configuration {
       ),
       rateLimitStore: readString('AUTH_RATE_LIMIT_STORE', 'memory') as RateLimitStoreMode,
       rateLimitHashSecret: readOptionalString('AUTH_RATE_LIMIT_HASH_SECRET'),
+    },
+    email: {
+      provider: readString('EMAIL_PROVIDER', 'console') as EmailProviderMode,
+      brevoApiKey: readOptionalString('BREVO_API_KEY'),
+      fromAddress: readOptionalString('EMAIL_FROM_ADDRESS'),
+      fromName: readString('EMAIL_FROM_NAME', 'Buildora'),
+      timeoutMs: readPositiveInteger('EMAIL_TIMEOUT_MS', 5000),
+      retryAttempts: readNonNegativeInteger('EMAIL_RETRY_ATTEMPTS', 2),
+      retryBaseDelayMs: readPositiveInteger('EMAIL_RETRY_BASE_DELAY_MS', 500),
+      webAppUrl: readString('WEB_APP_URL', 'http://localhost:5173'),
     },
   };
 }

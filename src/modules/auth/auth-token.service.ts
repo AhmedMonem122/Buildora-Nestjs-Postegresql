@@ -5,6 +5,7 @@ import type { AuthConfig } from '../../config/configuration.js';
 import { Prisma } from '../../generated/prisma/client.js';
 
 const OPAQUE_TOKEN_BYTES = 32;
+const OPAQUE_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 
 export function createOpaqueToken(): string {
   return randomBytes(OPAQUE_TOKEN_BYTES).toString('base64url');
@@ -12,6 +13,20 @@ export function createOpaqueToken(): string {
 
 export function hashToken(token: string): string {
   return createHash('sha256').update(token).digest('hex');
+}
+
+export function isOpaqueToken(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    OPAQUE_TOKEN_PATTERN.test(value) &&
+    Buffer.from(value, 'base64url').length === OPAQUE_TOKEN_BYTES
+  );
+}
+
+export interface IssuedEmailVerificationToken {
+  token: string;
+  tokenHash: string;
+  expiresAt: Date;
 }
 
 @Injectable()
@@ -31,10 +46,23 @@ export class AuthTokenService {
   async issueEmailVerification(
     userId: string,
     tx: Prisma.TransactionClient,
-  ): Promise<{ tokenHash: string; expiresAt: Date }> {
+  ): Promise<IssuedEmailVerificationToken> {
     const token = createOpaqueToken();
     const tokenHash = hashToken(token);
     const expiresAt = new Date(Date.now() + this.verificationTtlMs);
+
+    // §6.4: issuance supersedes every unconsumed verification token for the
+    // user, including expired-but-unconsumed rows. The caller's user-row lock
+    // serializes concurrent issuance.
+    await tx.authToken.updateMany({
+      where: {
+        userId,
+        type: 'EMAIL_VERIFICATION',
+        consumedAt: null,
+        revokedAt: null,
+      },
+      data: { revokedAt: new Date() },
+    });
 
     await tx.authToken.create({
       data: {
@@ -45,7 +73,7 @@ export class AuthTokenService {
       },
     });
 
-    return { tokenHash, expiresAt };
+    return { token, tokenHash, expiresAt };
   }
 
   /**

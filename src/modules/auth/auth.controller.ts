@@ -29,23 +29,25 @@ import {
   AUTH_LOGIN_RATE_LIMITS,
   AUTH_LOGOUT_RATE_LIMITS,
   AUTH_REFRESH_RATE_LIMITS,
-  AUTH_REGISTER_RATE_LIMIT,
+  AUTH_REGISTER_RATE_LIMITS,
+  AUTH_VERIFY_EMAIL_RATE_LIMITS,
 } from '../../common/constants/auth.constants.js';
 import { ERROR_CODES } from '../../common/constants/error-codes.js';
 import { Public } from '../../common/decorators/public.decorator.js';
 import {
   FailClosedRateLimit,
-  RateLimit,
   RateLimitTargets,
 } from '../../common/rate-limit/rate-limit.decorator.js';
 import { AuthCookieService } from './auth-cookie.service.js';
 import { AuthService } from './auth.service.js';
 import { CsrfGuard } from './csrf.guard.js';
+import { EmailVerificationService } from './email-verification.service.js';
 import { LogoutService } from './logout.service.js';
 import { LoginUserDto } from './dto/login-user.dto.js';
 import { PublicUserDto } from './dto/public-user.dto.js';
 import { RefreshTokenDto } from './dto/refresh-token.dto.js';
 import { RegisterUserDto } from './dto/register-user.dto.js';
+import { VerifyEmailDto } from './dto/verify-email.dto.js';
 import { readCookieValue } from './refresh-credential.js';
 import {
   type RefreshResult,
@@ -95,6 +97,10 @@ interface LogoutAllResponse {
   revokedSessions: number;
 }
 
+interface VerifyEmailResponse {
+  verified: true;
+}
+
 @ApiTags('Auth')
 @Controller('auth')
 export class AuthController {
@@ -103,11 +109,12 @@ export class AuthController {
     private readonly authCookieService: AuthCookieService,
     private readonly refreshTokenService: RefreshTokenService,
     private readonly logoutService: LogoutService,
+    private readonly emailVerificationService: EmailVerificationService,
   ) {}
 
   @Public()
   @FailClosedRateLimit()
-  @RateLimit(AUTH_REGISTER_RATE_LIMIT)
+  @RateLimitTargets(AUTH_REGISTER_RATE_LIMITS)
   @Post('register')
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({
@@ -148,6 +155,35 @@ export class AuthController {
   })
   async register(@Body() dto: RegisterUserDto): Promise<RegisterResponse> {
     return { user: await this.authService.register(dto) };
+  }
+
+  @Public()
+  @FailClosedRateLimit()
+  @RateLimitTargets(AUTH_VERIFY_EMAIL_RATE_LIMITS)
+  @Post('verify-email')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Verify an email address',
+    description:
+      'Atomically consumes a single-use EMAIL_VERIFICATION token and marks the owning active account email as verified. No credentials, roles, or account status changes are issued.',
+  })
+  @ApiOkResponse({
+    description: 'The email address was verified.',
+    schema: { example: { success: true, data: { verified: true } } },
+  })
+  @ApiBadRequestResponse({
+    description: 'The token is malformed, unknown, expired, consumed, or unusable.',
+    schema: {
+      example: {
+        success: false,
+        error: { code: 'INVALID_TOKEN', message: 'The token is invalid or has expired.' },
+      },
+    },
+  })
+  async verifyEmail(@Body() dto: VerifyEmailDto): Promise<VerifyEmailResponse> {
+    await this.emailVerificationService.verifyEmail(dto.token);
+
+    return { verified: true };
   }
 
   @Public()

@@ -216,6 +216,42 @@ export class EnvironmentVariables {
   @IsString()
   @MinLength(32)
   AUTH_RATE_LIMIT_HASH_SECRET?: string;
+
+  @IsString()
+  @IsNotEmpty()
+  WEB_APP_URL: string = 'http://localhost:5173';
+
+  @IsIn(['console', 'brevo'])
+  EMAIL_PROVIDER: 'console' | 'brevo' = 'console';
+
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  BREVO_API_KEY?: string;
+
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  EMAIL_FROM_ADDRESS?: string;
+
+  @IsString()
+  @IsNotEmpty()
+  EMAIL_FROM_NAME: string = 'Buildora';
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(1000)
+  EMAIL_TIMEOUT_MS: number = 5000;
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  EMAIL_RETRY_ATTEMPTS: number = 2;
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(100)
+  EMAIL_RETRY_BASE_DELAY_MS: number = 500;
 }
 
 function flattenValidationErrors(errors: ValidationError[], parent = ''): string[] {
@@ -324,6 +360,24 @@ export function validateEnvironment(config: Record<string, unknown>): Environmen
     pushError(
       'AUTH_TRUSTED_ORIGINS entries must be absolute http(s) origins with no path, trailing slash, credentials, or wildcard',
     );
+  }
+
+  if (!isAbsoluteHttpOrigin(validatedConfig.WEB_APP_URL)) {
+    pushError(
+      'WEB_APP_URL must be an absolute http(s) origin with no path, trailing slash, credentials, or wildcard',
+    );
+  }
+
+  if (validatedConfig.EMAIL_PROVIDER === 'brevo') {
+    if (!validatedConfig.BREVO_API_KEY) {
+      pushError('BREVO_API_KEY is required when EMAIL_PROVIDER=brevo');
+    }
+
+    if (!validatedConfig.EMAIL_FROM_ADDRESS) {
+      pushError('EMAIL_FROM_ADDRESS is required when EMAIL_PROVIDER=brevo');
+    }
+  } else if (isProduction) {
+    pushError('EMAIL_PROVIDER=brevo is required in production');
   }
 
   if (cookieEnabled) {

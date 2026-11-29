@@ -18,6 +18,7 @@ const REDACTED_PATHS = [
   'req.body.newPassword',
   'req.body.currentPassword',
   'req.body.token',
+  'req.body.verificationToken',
   'req.body.refreshToken',
   'req.body.csrfToken',
   'req.body.accessToken',
@@ -28,6 +29,11 @@ const REDACTED_PATHS = [
   'refreshToken',
   'accessToken',
   'token',
+  'tokenHash',
+  'verificationUrl',
+  'actionLink',
+  'BREVO_API_KEY',
+  'apiKey',
   '*.password',
   '*.passwordHash',
   '*.newPassword',
@@ -36,6 +42,10 @@ const REDACTED_PATHS = [
   '*.refreshToken',
   '*.accessToken',
   '*.token',
+  '*.tokenHash',
+  '*.verificationUrl',
+  '*.actionLink',
+  '*.apiKey',
 ];
 
 export function buildLoggerParams(configService: ConfigService): Params {

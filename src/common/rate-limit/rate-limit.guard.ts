@@ -13,7 +13,7 @@ import type { Request, Response } from 'express';
 import type { AuthConfig, RateLimitConfig } from '../../config/configuration.js';
 import { PrismaService } from '../../infrastructure/database/prisma.service.js';
 import type { AuthenticatedUser } from '../auth/authenticated-user.interface.js';
-import { hashToken } from '../../modules/auth/auth-token.service.js';
+import { hashToken, isOpaqueToken } from '../../modules/auth/auth-token.service.js';
 import { normalizeEmail } from '../../modules/auth/email-normalizer.js';
 import { extractRefreshToken } from '../../modules/auth/refresh-credential.js';
 import {
@@ -196,6 +196,15 @@ export class RateLimitGuard implements CanActivate {
 
     if (subject === 'session-token') {
       return this.resolveSessionSubject(request);
+    }
+
+    if (subject === 'body.token') {
+      const rawToken = (request.body as { token?: unknown } | undefined)?.token;
+
+      // Malformed values are rejected by DTO validation; grouping them keeps
+      // arbitrary client input from creating unbounded counters. Valid tokens
+      // are reduced to their SHA-256 hash before the shared HMAC step.
+      return isOpaqueToken(rawToken) ? hashToken(rawToken) : 'invalid-token';
     }
 
     if (subject === 'auth.user') {

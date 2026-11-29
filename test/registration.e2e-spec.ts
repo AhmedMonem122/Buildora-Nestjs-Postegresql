@@ -30,9 +30,13 @@ function createdUser(): User {
 
 const userCreate = vi.fn();
 const authTokenCreate = vi.fn();
+const authTokenRevoke = vi.fn().mockResolvedValue({ count: 0 });
 const transaction = vi.fn(
   async (callback: (tx: { user: unknown; authToken: unknown }) => Promise<unknown>) =>
-    callback({ user: { create: userCreate }, authToken: { create: authTokenCreate } }),
+    callback({
+      user: { create: userCreate },
+      authToken: { create: authTokenCreate, updateMany: authTokenRevoke },
+    }),
 );
 
 const prismaMock = {

@@ -13,3 +13,7 @@ process.env.AUTH_RATE_LIMIT_HASH_SECRET ??= 'test-only-rate-limit-secret-32-char
 process.env.AUTH_TRUSTED_ORIGINS ??= 'http://localhost:5173';
 process.env.AUTH_RATE_LIMIT_STORE ??= 'memory';
 process.env.AUTH_REFRESH_COOKIE_ENABLED ??= 'true';
+// Email delivery is inert by default in automated tests. No test contacts
+// Brevo unless it explicitly overrides EMAIL_PROVIDER with a fake provider.
+process.env.EMAIL_PROVIDER ??= 'console';
+process.env.WEB_APP_URL ??= 'http://localhost:5173';

@@ -4,7 +4,12 @@ import type { ConfigService } from '@nestjs/config';
 import type { Reflector } from '@nestjs/core';
 import type { AuthenticatedUser } from '../auth/authenticated-user.interface.js';
 import { hashToken } from '../../modules/auth/auth-token.service.js';
-import { AUTH_LOGOUT_RATE_LIMITS, AUTH_REFRESH_RATE_LIMITS } from '../constants/auth.constants.js';
+import {
+  AUTH_LOGOUT_RATE_LIMITS,
+  AUTH_REFRESH_RATE_LIMITS,
+  AUTH_REGISTER_RATE_LIMITS,
+  AUTH_VERIFY_EMAIL_RATE_LIMITS,
+} from '../constants/auth.constants.js';
 import {
   FAIL_CLOSED_RATE_LIMIT_METADATA_KEY,
   RATE_LIMIT_METADATA_KEY,
@@ -263,6 +268,59 @@ describe('RateLimitGuard', () => {
     expect(keys.some((key: string) => key.startsWith('logout-ip:60000:'))).toBe(true);
     expect(keys).toContain(expectedUserKey);
     expect(consume.mock.calls.every((call: [string, number]) => call[1] === 30)).toBe(true);
+  });
+
+  it('applies the cumulative registration limits to the same IP', async () => {
+    const { guard, consume } = createGuard({
+      [RATE_LIMIT_TARGETS_METADATA_KEY]: AUTH_REGISTER_RATE_LIMITS,
+    });
+
+    await guard.canActivate(createContext('http', { setHeader: vi.fn() }));
+
+    const counters = consume.mock.calls.map((call: [string, number, number]) => ({
+      scope: call[0].split(':')[0],
+      limit: call[1],
+      windowMs: call[2],
+    }));
+
+    expect(counters).toEqual([
+      { scope: 'register-ip', limit: 5, windowMs: 900_000 },
+      { scope: 'register-ip-day', limit: 20, windowMs: 86_400_000 },
+    ]);
+  });
+
+  it('keys verification attempts by token hash and never by raw token', async () => {
+    const { guard, consume } = createGuard({
+      [RATE_LIMIT_TARGETS_METADATA_KEY]: AUTH_VERIFY_EMAIL_RATE_LIMITS,
+    });
+    const token = 'c'.repeat(43);
+
+    await guard.canActivate(createContext('http', { setHeader: vi.fn() }, { token }));
+
+    const keys = consume.mock.calls.map((call: [string]) => call[0]);
+    const expectedHash = createHmac('sha256', 'test-only-rate-limit-secret-32-chars')
+      .update(hashToken(token))
+      .digest('hex');
+
+    expect(keys).toContain(`verify-email-token:900000:${expectedHash}`);
+    expect(keys.some((key: string) => key.includes(token))).toBe(false);
+    expect(consume.mock.calls.every((call: [string, number]) => call[1] === 10)).toBe(true);
+  });
+
+  it('groups malformed verification tokens under one inert subject', async () => {
+    const { guard, consume } = createGuard({
+      [RATE_LIMIT_TARGETS_METADATA_KEY]: AUTH_VERIFY_EMAIL_RATE_LIMITS,
+    });
+
+    await guard.canActivate(createContext('http', { setHeader: vi.fn() }, { token: 'short' }));
+    await guard.canActivate(createContext('http', { setHeader: vi.fn() }, { token: 42 }));
+
+    const keys = consume.mock.calls.map((call: [string]) => call[0]);
+    const expectedHash = createHmac('sha256', 'test-only-rate-limit-secret-32-chars')
+      .update('invalid-token')
+      .digest('hex');
+
+    expect(keys.filter((key: string) => key.includes(expectedHash))).toHaveLength(2);
   });
 
   it('fails closed with 503 on credential routes when the store throws', async () => {

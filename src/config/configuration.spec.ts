@@ -37,6 +37,34 @@ describe('configuration', () => {
     expect(config.auth.refreshCookie.enabled).toBe(true);
     expect(config.auth.rateLimitStore).toBe('memory');
     expect(config.auth.loginDummyHash).toMatch(/^\$argon2id\$/);
+    expect(config.email).toEqual({
+      provider: 'console',
+      brevoApiKey: undefined,
+      fromAddress: undefined,
+      fromName: 'Buildora',
+      timeoutMs: 5000,
+      retryAttempts: 2,
+      retryBaseDelayMs: 500,
+      webAppUrl: 'http://localhost:5173',
+    });
+  });
+
+  it('preserves a zero retry count and reads configured Brevo values', () => {
+    vi.stubEnv('DATABASE_URL', 'postgresql://buildora:buildora@localhost:5432/buildora');
+    vi.stubEnv('AUTH_JWT_SECRET', 'test-only-jwt-secret-at-least-32-characters');
+    vi.stubEnv('EMAIL_PROVIDER', 'brevo');
+    vi.stubEnv('BREVO_API_KEY', 'test-only-key');
+    vi.stubEnv('EMAIL_FROM_ADDRESS', 'no-reply@example.test');
+    vi.stubEnv('EMAIL_RETRY_ATTEMPTS', '0');
+    vi.stubEnv('WEB_APP_URL', 'https://app.example.test');
+
+    expect(configuration().email).toMatchObject({
+      provider: 'brevo',
+      brevoApiKey: 'test-only-key',
+      fromAddress: 'no-reply@example.test',
+      retryAttempts: 0,
+      webAppUrl: 'https://app.example.test',
+    });
   });
 
   it('reads the opt-in account-wide reuse revocation flag', () => {
