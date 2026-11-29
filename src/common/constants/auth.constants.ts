@@ -56,3 +56,11 @@ export const AUTH_VERIFY_EMAIL_RATE_LIMITS = [
   { scope: 'verify-email-ip', subject: 'ip', limit: 10, windowMs: 15 * 60_000 },
   { scope: 'verify-email-token', subject: 'body.token', limit: 10, windowMs: 15 * 60_000 },
 ] as const;
+
+/**
+ * §12.10 defines only an authenticated-actor dimension for resend. The user
+ * subject comes from the verified guard context, never from the request body.
+ */
+export const AUTH_RESEND_VERIFICATION_RATE_LIMITS = [
+  { scope: 'resend-verification-user', subject: 'auth.user', limit: 3, windowMs: 15 * 60_000 },
+] as const;

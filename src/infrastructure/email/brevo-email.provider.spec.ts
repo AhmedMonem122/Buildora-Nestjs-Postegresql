@@ -102,6 +102,20 @@ describe('BrevoEmailProvider', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  it('retries a timeout and preserves the abort signal', async () => {
+    fetchMock
+      .mockRejectedValueOnce(new DOMException('The operation was aborted.', 'TimeoutError'))
+      .mockResolvedValueOnce(response(202));
+
+    await new BrevoEmailProvider({ ...config, retryBaseDelayMs: 0 }).send(message);
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+
+    expect(url).toBe('https://api.brevo.com/v3/smtp/email');
+    expect(init.signal).toBeDefined();
+  });
+
   it('caps Retry-After at ten seconds', async () => {
     vi.useFakeTimers();
     fetchMock

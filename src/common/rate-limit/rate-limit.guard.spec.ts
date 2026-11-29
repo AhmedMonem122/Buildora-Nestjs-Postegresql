@@ -8,6 +8,7 @@ import {
   AUTH_LOGOUT_RATE_LIMITS,
   AUTH_REFRESH_RATE_LIMITS,
   AUTH_REGISTER_RATE_LIMITS,
+  AUTH_RESEND_VERIFICATION_RATE_LIMITS,
   AUTH_VERIFY_EMAIL_RATE_LIMITS,
 } from '../constants/auth.constants.js';
 import {
@@ -268,6 +269,39 @@ describe('RateLimitGuard', () => {
     expect(keys.some((key: string) => key.startsWith('logout-ip:60000:'))).toBe(true);
     expect(keys).toContain(expectedUserKey);
     expect(consume.mock.calls.every((call: [string, number]) => call[1] === 30)).toBe(true);
+  });
+
+  it('limits resend to 3 per 15 minutes by verified user only', async () => {
+    const { guard, consume } = createGuard({
+      [RATE_LIMIT_TARGETS_METADATA_KEY]: AUTH_RESEND_VERIFICATION_RATE_LIMITS,
+      [FAIL_CLOSED_RATE_LIMIT_METADATA_KEY]: true,
+    });
+    const user: AuthenticatedUser = {
+      userId: 'user-id',
+      sessionId: 'session-id',
+    };
+
+    await guard.canActivate(
+      createContext(
+        'http',
+        { setHeader: vi.fn() },
+        { email: 'Buyer@Example.com', userId: 'spoofed-user' },
+        user,
+      ),
+    );
+
+    expect(consume).toHaveBeenCalledTimes(1);
+
+    const key = consume.mock.calls[0][0] as string;
+    const expectedHash = createHmac('sha256', 'test-only-rate-limit-secret-32-chars')
+      .update('user-id')
+      .digest('hex');
+
+    expect(key).toBe(`resend-verification-user:900000:${expectedHash}`);
+    expect(consume.mock.calls[0][1]).toBe(3);
+    expect(key).not.toContain('spoofed-user');
+    expect(key).not.toContain('203.0.113.7');
+    expect(key).not.toContain('Buyer@Example.com');
   });
 
   it('applies the cumulative registration limits to the same IP', async () => {

@@ -12,6 +12,7 @@ import {
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import {
+  ApiAcceptedResponse,
   ApiBadRequestResponse,
   ApiBearerAuth,
   ApiConflictResponse,
@@ -30,6 +31,7 @@ import {
   AUTH_LOGOUT_RATE_LIMITS,
   AUTH_REFRESH_RATE_LIMITS,
   AUTH_REGISTER_RATE_LIMITS,
+  AUTH_RESEND_VERIFICATION_RATE_LIMITS,
   AUTH_VERIFY_EMAIL_RATE_LIMITS,
 } from '../../common/constants/auth.constants.js';
 import { ERROR_CODES } from '../../common/constants/error-codes.js';
@@ -47,8 +49,10 @@ import { LoginUserDto } from './dto/login-user.dto.js';
 import { PublicUserDto } from './dto/public-user.dto.js';
 import { RefreshTokenDto } from './dto/refresh-token.dto.js';
 import { RegisterUserDto } from './dto/register-user.dto.js';
+import { ResendVerificationDto } from './dto/resend-verification.dto.js';
 import { VerifyEmailDto } from './dto/verify-email.dto.js';
 import { readCookieValue } from './refresh-credential.js';
+import { ResendEmailVerificationService } from './resend-email-verification.service.js';
 import {
   type RefreshResult,
   RefreshTokenService,
@@ -101,6 +105,12 @@ interface VerifyEmailResponse {
   verified: true;
 }
 
+interface ResendVerificationResponse {
+  message: string;
+}
+
+const RESEND_VERIFICATION_MESSAGE = 'The request was accepted.';
+
 @ApiTags('Auth')
 @Controller('auth')
 export class AuthController {
@@ -110,6 +120,7 @@ export class AuthController {
     private readonly refreshTokenService: RefreshTokenService,
     private readonly logoutService: LogoutService,
     private readonly emailVerificationService: EmailVerificationService,
+    private readonly resendEmailVerificationService: ResendEmailVerificationService,
   ) {}
 
   @Public()
@@ -184,6 +195,34 @@ export class AuthController {
     await this.emailVerificationService.verifyEmail(dto.token);
 
     return { verified: true };
+  }
+
+  @ApiBearerAuth()
+  @FailClosedRateLimit()
+  @RateLimitTargets(AUTH_RESEND_VERIFICATION_RATE_LIMITS)
+  @Post('resend-verification')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @ApiOperation({
+    summary: 'Resend the email verification message',
+    description:
+      'Authenticated, privacy-preserving replacement of the current verification link. Unknown, already-verified, and ineligible accounts are indistinguishable no-ops; no credentials, roles, or status changes are issued.',
+  })
+  @ApiAcceptedResponse({
+    description: 'The request was accepted; no account state is disclosed.',
+    schema: {
+      example: {
+        success: true,
+        data: { message: RESEND_VERIFICATION_MESSAGE },
+      },
+    },
+  })
+  async resendVerification(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: ResendVerificationDto,
+  ): Promise<ResendVerificationResponse> {
+    await this.resendEmailVerificationService.resend(user.userId, dto.email);
+
+    return { message: RESEND_VERIFICATION_MESSAGE };
   }
 
   @Public()

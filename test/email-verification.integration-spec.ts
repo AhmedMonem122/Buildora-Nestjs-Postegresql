@@ -9,6 +9,7 @@ import type { PrismaService } from '../src/infrastructure/database/prisma.servic
 import { EMAIL_PROVIDER, type EmailMessage } from '../src/infrastructure/email/email.provider.js';
 import { hashToken } from '../src/modules/auth/auth-token.service.js';
 import type { AuthTokenService } from '../src/modules/auth/auth-token.service.js';
+import type { AccessTokenService } from '../src/modules/auth/access-token.service.js';
 
 process.env.NODE_ENV = 'test';
 process.env.DATABASE_URL ??= 'postgresql://buildora:buildora@localhost:5432/buildora';
@@ -46,6 +47,7 @@ describe('Email verification against Neon (integration)', () => {
   let app: NestExpressApplication;
   let prisma: PrismaService;
   let authTokens: AuthTokenService;
+  let accessTokens: AccessTokenService;
   const userIds: string[] = [];
   const emailSend = vi.fn();
   let ipCounter = 0;
@@ -56,6 +58,8 @@ describe('Email verification against Neon (integration)', () => {
       await import('../src/infrastructure/database/prisma.service.js');
     const { AuthTokenService: AuthTokenServiceClass } =
       await import('../src/modules/auth/auth-token.service.js');
+    const { AccessTokenService: AccessTokenServiceClass } =
+      await import('../src/modules/auth/access-token.service.js');
 
     const moduleFixture = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(EMAIL_PROVIDER)
@@ -69,6 +73,7 @@ describe('Email verification against Neon (integration)', () => {
 
     prisma = app.get(PrismaServiceClass);
     authTokens = app.get(AuthTokenServiceClass);
+    accessTokens = app.get(AccessTokenServiceClass);
   });
 
   afterAll(async () => {
@@ -125,6 +130,28 @@ describe('Email verification against Neon (integration)', () => {
     userIds.push(userId);
 
     return { email, userId, token: extractToken(emailSend.mock.calls[0][0] as EmailMessage) };
+  }
+
+  async function createAccessToken(userId: string): Promise<string> {
+    const now = Date.now();
+    const session = await prisma.session.create({
+      data: {
+        userId,
+        lastActiveAt: new Date(now),
+        expiresAt: new Date(now + 600_000),
+        absoluteExpiresAt: new Date(now + 3_600_000),
+      },
+    });
+
+    return (await accessTokens.issue(userId, session.id)).token;
+  }
+
+  function authorizedPost(path: string, accessToken: string): SupertestTest {
+    return post(path).set('Authorization', `Bearer ${accessToken}`);
+  }
+
+  function tokensFromEmailCalls(): string[] {
+    return emailSend.mock.calls.map((call) => extractToken(call[0] as EmailMessage));
   }
 
   it('stores only the hash and verifies the token against the real database', async () => {
@@ -262,4 +289,166 @@ describe('Email verification against Neon (integration)', () => {
     expect(stored?.consumedAt).not.toBeNull();
     expect(user?.emailVerifiedAt).not.toBeNull();
   });
+
+  it('resends a verification token under a user lock and revokes the previous one', async () => {
+    const registered = await register('resend-replace');
+    const oldHash = hashToken(registered.token);
+    const accessToken = await createAccessToken(registered.userId);
+    emailSend.mockClear();
+
+    const response = await authorizedPost('/api/v1/auth/resend-verification', accessToken)
+      .send({ email: registered.email.toUpperCase() })
+      .expect(202);
+
+    const replacementToken = tokensFromEmailCalls()[0];
+    const older = await prisma.authToken.findUnique({ where: { tokenHash: oldHash } });
+    const newer = await prisma.authToken.findUnique({
+      where: { tokenHash: hashToken(replacementToken) },
+    });
+
+    expect(response.body).toEqual({
+      success: true,
+      data: { message: 'The request was accepted.' },
+    });
+    expect(older?.revokedAt).not.toBeNull();
+    expect(newer?.revokedAt).toBeNull();
+    expect(newer?.type).toBe('EMAIL_VERIFICATION');
+    expect(newer?.expiresAt.getTime()).toBeGreaterThan(Date.now() + 23 * 60 * 60_000);
+    expect(newer?.expiresAt.getTime()).toBeLessThanOrEqual(Date.now() + 24 * 60 * 60_000 + 5_000);
+
+    await post('/api/v1/auth/verify-email').send({ token: registered.token }).expect(400);
+    await post('/api/v1/auth/verify-email').send({ token: replacementToken }).expect(200);
+  }, 20_000);
+
+  it('leaves exactly one valid token after concurrent resends for one account', async () => {
+    const registered = await register('resend-concurrent');
+    const accessToken = await createAccessToken(registered.userId);
+    emailSend.mockClear();
+
+    const responses = await Promise.all([
+      authorizedPost('/api/v1/auth/resend-verification', accessToken).send({
+        email: registered.email,
+      }),
+      authorizedPost('/api/v1/auth/resend-verification', accessToken).send({
+        email: registered.email,
+      }),
+    ]);
+
+    expect(responses.map((response) => response.status).sort()).toEqual([202, 202]);
+
+    const issuedHashes = tokensFromEmailCalls().map((token) => hashToken(token));
+    const stored = await prisma.authToken.findMany({
+      where: { userId: registered.userId, type: 'EMAIL_VERIFICATION' },
+      orderBy: { createdAt: 'asc' },
+    });
+    const live = stored.filter((token) => token.revokedAt === null && token.consumedAt === null);
+    const revoked = stored.filter((token) => token.revokedAt !== null);
+
+    expect(live).toHaveLength(1);
+    expect(revoked).toHaveLength(2);
+    expect(issuedHashes).toContain(live[0].tokenHash);
+
+    for (const tokenHash of issuedHashes.filter((candidate) => candidate !== live[0].tokenHash)) {
+      const invalid = await post('/api/v1/auth/verify-email')
+        .send({ token: tokensFromEmailCalls()[issuedHashes.indexOf(tokenHash)] })
+        .expect(400);
+
+      expect(invalid.body.error.code).toBe('INVALID_TOKEN');
+    }
+
+    const liveToken = tokensFromEmailCalls()[issuedHashes.indexOf(live[0].tokenHash)];
+    await post('/api/v1/auth/verify-email').send({ token: liveToken }).expect(200);
+  }, 20_000);
+
+  it('returns the same 202 outcome without issuing mail for ineligible lookups', async () => {
+    const verified = await register('resend-verified');
+    await post('/api/v1/auth/verify-email').send({ token: verified.token }).expect(200);
+    const verifiedToken = await createAccessToken(verified.userId);
+    emailSend.mockClear();
+
+    const verifiedResponse = await authorizedPost('/api/v1/auth/resend-verification', verifiedToken)
+      .send({ email: verified.email })
+      .expect(202);
+    const verifiedTokens = await prisma.authToken.count({
+      where: { userId: verified.userId, type: 'EMAIL_VERIFICATION' },
+    });
+
+    const suspended = await register('resend-suspended');
+    await prisma.user.update({
+      where: { id: suspended.userId },
+      data: { status: 'SUSPENDED', suspendedAt: new Date() },
+    });
+    const suspendedToken = await createAccessToken(suspended.userId);
+    emailSend.mockClear();
+
+    const suspendedResponse = await authorizedPost(
+      '/api/v1/auth/resend-verification',
+      suspendedToken,
+    )
+      .send({ email: suspended.email })
+      .expect(202);
+    const suspendedTokens = await prisma.authToken.count({
+      where: { userId: suspended.userId, type: 'EMAIL_VERIFICATION' },
+    });
+
+    const other = await register('resend-other');
+    const otherToken = await createAccessToken(other.userId);
+    emailSend.mockClear();
+
+    const mismatchResponse = await authorizedPost('/api/v1/auth/resend-verification', otherToken)
+      .send({ email: 'someone-else@example.test' })
+      .expect(202);
+    const otherTokens = await prisma.authToken.count({
+      where: { userId: other.userId, type: 'EMAIL_VERIFICATION' },
+    });
+
+    expect(verifiedResponse.body).toEqual(suspendedResponse.body);
+    expect(verifiedResponse.body).toEqual(mismatchResponse.body);
+    expect(emailSend).not.toHaveBeenCalled();
+    expect(verifiedTokens).toBe(1);
+    expect(suspendedTokens).toBe(1);
+    expect(otherTokens).toBe(1);
+  }, 30_000);
+
+  it('enforces three resends per authenticated user in 15 minutes', async () => {
+    const registered = await register('resend-limit');
+    const accessToken = await createAccessToken(registered.userId);
+    emailSend.mockClear();
+
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const response = await authorizedPost('/api/v1/auth/resend-verification', accessToken)
+        .send({ email: registered.email })
+        .expect(202);
+
+      expect(response.headers['ratelimit-limit']).toBe('3');
+    }
+
+    const rejected = await authorizedPost('/api/v1/auth/resend-verification', accessToken)
+      .send({ email: registered.email })
+      .expect(429);
+
+    expect(rejected.body.error.code).toBe('TOO_MANY_REQUESTS');
+    expect(rejected.headers['retry-after']).toBeDefined();
+    expect(emailSend).toHaveBeenCalledTimes(3);
+  }, 20_000);
+
+  it('persists fixed-window counters in PostgreSQL for a unique test bucket', async () => {
+    const { PostgresRateLimitStore } =
+      await import('../src/common/rate-limit/postgres-rate-limit.store.js');
+    const store = new PostgresRateLimitStore(prisma);
+    const key = `test-resend-${randomUUID()}`;
+
+    try {
+      const decisions = [];
+
+      for (let attempt = 0; attempt < 4; attempt += 1) {
+        decisions.push(await store.consume(key, 3, 900_000));
+      }
+
+      expect(decisions.slice(0, 3).map((decision) => decision.allowed)).toEqual([true, true, true]);
+      expect(decisions[3].allowed).toBe(false);
+    } finally {
+      await prisma.$executeRaw`DELETE FROM rate_limit_counters WHERE bucket_key = ${key}`;
+    }
+  }, 20_000);
 });
