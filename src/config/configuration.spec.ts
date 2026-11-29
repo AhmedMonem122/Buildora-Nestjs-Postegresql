@@ -32,10 +32,19 @@ describe('configuration', () => {
       refreshIdleTtlDays: 30,
       absoluteTtlDays: 90,
       maxSessionsPerUser: 10,
+      revokeAllSessionsOnReuse: false,
     });
     expect(config.auth.refreshCookie.enabled).toBe(true);
     expect(config.auth.rateLimitStore).toBe('memory');
     expect(config.auth.loginDummyHash).toMatch(/^\$argon2id\$/);
+  });
+
+  it('reads the opt-in account-wide reuse revocation flag', () => {
+    vi.stubEnv('DATABASE_URL', 'postgresql://buildora:buildora@localhost:5432/buildora');
+    vi.stubEnv('AUTH_JWT_SECRET', 'test-only-jwt-secret-at-least-32-characters');
+    vi.stubEnv('AUTH_REVOKE_ALL_SESSIONS_ON_REUSE', 'true');
+
+    expect(configuration().auth.session.revokeAllSessionsOnReuse).toBe(true);
   });
 
   it('disables CORS origins and Swagger by default in production', () => {

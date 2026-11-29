@@ -1,4 +1,4 @@
-import { createHmac } from 'node:crypto';
+import { createHmac, timingSafeEqual } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { AuthConfig } from '../../config/configuration.js';
@@ -23,5 +23,17 @@ export class CsrfService {
     return createHmac('sha256', this.secret)
       .update(`${sessionId}.${refreshTokenId}`)
       .digest('base64url');
+  }
+
+  /** §12.1: compare the header with the server-derived token in constant time. */
+  verify(sessionId: string, refreshTokenId: string, presented: string): boolean {
+    const expected = this.derive(sessionId, refreshTokenId);
+    const expectedBuffer = Buffer.from(expected);
+    const presentedBuffer = Buffer.from(presented);
+
+    return (
+      expectedBuffer.length === presentedBuffer.length &&
+      timingSafeEqual(expectedBuffer, presentedBuffer)
+    );
   }
 }

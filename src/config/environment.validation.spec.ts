@@ -17,6 +17,15 @@ describe('validateEnvironment', () => {
     expect(environment.LOG_LEVEL).toBe('info');
   });
 
+  it('parses the account-wide reuse revocation flag', () => {
+    expect(
+      validateEnvironment({
+        ...REQUIRED_ENV,
+        AUTH_REVOKE_ALL_SESSIONS_ON_REUSE: 'true',
+      }).AUTH_REVOKE_ALL_SESSIONS_ON_REUSE,
+    ).toBe(true);
+  });
+
   it('coerces numeric values from strings', () => {
     const environment = validateEnvironment({
       ...REQUIRED_ENV,

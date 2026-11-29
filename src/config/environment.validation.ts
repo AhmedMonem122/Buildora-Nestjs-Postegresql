@@ -173,6 +173,12 @@ export class EnvironmentVariables {
   @Min(1)
   AUTH_MAX_SESSIONS_PER_USER: number = 10;
 
+  /** §12.4: opt-in account-wide revocation after refresh-token reuse. */
+  @IsOptional()
+  @Transform(toOptionalBoolean)
+  @IsBoolean()
+  AUTH_REVOKE_ALL_SESSIONS_ON_REUSE?: boolean;
+
   @IsOptional()
   @Transform(toOptionalBoolean)
   @IsBoolean()

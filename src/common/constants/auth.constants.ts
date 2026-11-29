@@ -23,3 +23,13 @@ export const AUTH_LOGIN_RATE_LIMITS = [
   { scope: 'login-ip', subject: 'ip', limit: 10, windowMs: 15 * 60_000 },
   { scope: 'login-email', subject: 'body.email', limit: 5, windowMs: 15 * 60_000 },
 ] as const;
+
+/**
+ * §12.10: refresh is limited both by IP and by the session owning the presented
+ * token. The session subject is resolved from the refresh token hash before the
+ * global guard consumes either counter.
+ */
+export const AUTH_REFRESH_RATE_LIMITS = [
+  { scope: 'refresh-ip', subject: 'ip', limit: 30, windowMs: 60_000 },
+  { scope: 'refresh-session', subject: 'session-token', limit: 30, windowMs: 60_000 },
+] as const;

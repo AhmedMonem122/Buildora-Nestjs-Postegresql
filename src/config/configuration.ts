@@ -67,6 +67,7 @@ export interface SessionConfig {
   absoluteTtlDays: number;
   touchIntervalSeconds: number;
   maxSessionsPerUser: number;
+  revokeAllSessionsOnReuse: boolean;
 }
 
 export type RefreshCookieSameSite = 'strict' | 'lax' | 'none';
@@ -224,6 +225,7 @@ export function configuration(): Configuration {
         absoluteTtlDays: readPositiveInteger('AUTH_SESSION_ABSOLUTE_TTL_DAYS', 90),
         touchIntervalSeconds: readPositiveInteger('AUTH_SESSION_TOUCH_INTERVAL_SECONDS', 300),
         maxSessionsPerUser: readPositiveInteger('AUTH_MAX_SESSIONS_PER_USER', 10),
+        revokeAllSessionsOnReuse: readBoolean('AUTH_REVOKE_ALL_SESSIONS_ON_REUSE', false),
       },
       refreshCookie: {
         enabled: cookieEnabled,

@@ -11,13 +11,17 @@ import { ConfigService } from '@nestjs/config';
 import { Reflector } from '@nestjs/core';
 import type { Request, Response } from 'express';
 import type { AuthConfig, RateLimitConfig } from '../../config/configuration.js';
+import { PrismaService } from '../../infrastructure/database/prisma.service.js';
+import { hashToken } from '../../modules/auth/auth-token.service.js';
 import { normalizeEmail } from '../../modules/auth/email-normalizer.js';
+import { extractRefreshToken } from '../../modules/auth/refresh-credential.js';
 import {
   FAIL_CLOSED_RATE_LIMIT_METADATA_KEY,
   RATE_LIMIT_METADATA_KEY,
   RATE_LIMIT_TARGETS_METADATA_KEY,
   SKIP_RATE_LIMIT_METADATA_KEY,
   type RateLimitOptions,
+  type RateLimitSubject,
   type RateLimitTarget,
 } from './rate-limit.decorator.js';
 import { RateLimitStore, type RateLimitDecision } from './rate-limit.store.js';
@@ -46,6 +50,7 @@ export class RateLimitGuard implements CanActivate {
     private readonly reflector: Reflector,
     private readonly store: RateLimitStore,
     private readonly configService: ConfigService,
+    private readonly prisma: PrismaService,
   ) {
     const config = this.configService.getOrThrow<RateLimitConfig>('rateLimit');
     const auth = this.configService.getOrThrow<AuthConfig>('auth');
@@ -143,8 +148,13 @@ export class RateLimitGuard implements CanActivate {
 
     if (targets && targets.length > 0) {
       return Promise.all(
-        targets.map((target) =>
-          this.consume(target.scope, this.resolveSubject(request, target.subject), target, secret),
+        targets.map(async (target) =>
+          this.consume(
+            target.scope,
+            await this.resolveSubject(request, target.subject),
+            target,
+            secret,
+          ),
         ),
       );
     }
@@ -178,9 +188,13 @@ export class RateLimitGuard implements CanActivate {
     return { scope, subject, options, ...decision };
   }
 
-  private resolveSubject(request: Request, subject: 'ip' | 'body.email'): string {
+  private async resolveSubject(request: Request, subject: RateLimitSubject): Promise<string> {
     if (subject === 'ip') {
       return this.resolveClientIp(request);
+    }
+
+    if (subject === 'session-token') {
+      return this.resolveSessionSubject(request);
     }
 
     const rawEmail = (request.body as { email?: unknown } | undefined)?.email;
@@ -197,6 +211,31 @@ export class RateLimitGuard implements CanActivate {
       // arbitrary bad values cannot create unlimited counters.
       return 'invalid-email';
     }
+  }
+
+  /**
+   * §12.10 requires a per-session refresh counter. The cookie never exposes a
+   * session id, so the guard resolves it from the already-presented refresh
+   * token hash. Unknown tokens are grouped under their own irreversible
+   * subject; the lookup never authorizes or consumes the token.
+   */
+  private async resolveSessionSubject(request: Request): Promise<string> {
+    const auth = this.configService.getOrThrow<AuthConfig>('auth');
+    const cookieEnabled = auth.refreshCookie?.enabled === true;
+    const cookieName = cookieEnabled ? auth.refreshCookie.name : undefined;
+    const rawToken = extractRefreshToken(request, cookieName);
+
+    if (!rawToken) {
+      return 'missing-session';
+    }
+
+    const tokenHash = hashToken(rawToken);
+    const persisted = await this.prisma.sessionToken?.findUnique({
+      where: { tokenHash },
+      select: { sessionId: true },
+    });
+
+    return persisted?.sessionId ?? `unknown:${tokenHash}`;
   }
 
   private resolveClientIp(request: Request): string {

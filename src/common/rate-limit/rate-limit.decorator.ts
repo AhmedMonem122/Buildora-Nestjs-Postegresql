@@ -12,7 +12,7 @@ export interface RateLimitOptions {
   windowMs: number;
 }
 
-export type RateLimitSubject = 'ip' | 'body.email';
+export type RateLimitSubject = 'ip' | 'body.email' | 'session-token';
 
 export interface RateLimitTarget extends RateLimitOptions {
   /** Counter scope; paired with a hashed, subject-specific value by the guard. */

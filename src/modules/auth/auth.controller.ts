@@ -1,4 +1,15 @@
-import { Body, Controller, HttpCode, HttpStatus, Post, Req, Res } from '@nestjs/common';
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  HttpCode,
+  HttpStatus,
+  Post,
+  Req,
+  Res,
+  UnauthorizedException,
+  UseGuards,
+} from '@nestjs/common';
 import type { Request, Response } from 'express';
 import {
   ApiBadRequestResponse,
@@ -12,8 +23,10 @@ import {
 } from '@nestjs/swagger';
 import {
   AUTH_LOGIN_RATE_LIMITS,
+  AUTH_REFRESH_RATE_LIMITS,
   AUTH_REGISTER_RATE_LIMIT,
 } from '../../common/constants/auth.constants.js';
+import { ERROR_CODES } from '../../common/constants/error-codes.js';
 import { Public } from '../../common/decorators/public.decorator.js';
 import {
   FailClosedRateLimit,
@@ -22,9 +35,17 @@ import {
 } from '../../common/rate-limit/rate-limit.decorator.js';
 import { AuthCookieService } from './auth-cookie.service.js';
 import { AuthService } from './auth.service.js';
+import { CsrfGuard } from './csrf.guard.js';
 import { LoginUserDto } from './dto/login-user.dto.js';
 import { PublicUserDto } from './dto/public-user.dto.js';
+import { RefreshTokenDto } from './dto/refresh-token.dto.js';
 import { RegisterUserDto } from './dto/register-user.dto.js';
+import { readCookieValue } from './refresh-credential.js';
+import {
+  type RefreshResult,
+  RefreshTokenService,
+  TokenReuseDetectedException,
+} from './refresh-token.service.js';
 
 interface RegisterResponse {
   user: PublicUserDto;
@@ -46,12 +67,27 @@ interface BodyModeLoginResponse {
 
 type LoginResponse = CookieModeLoginResponse | BodyModeLoginResponse;
 
+interface CookieModeRefreshResponse {
+  accessToken: string;
+  csrfToken: string;
+  expiresIn: number;
+}
+
+interface BodyModeRefreshResponse {
+  accessToken: string;
+  refreshToken: string;
+  expiresIn: number;
+}
+
+type RefreshResponse = CookieModeRefreshResponse | BodyModeRefreshResponse;
+
 @ApiTags('Auth')
 @Controller('auth')
 export class AuthController {
   constructor(
     private readonly authService: AuthService,
     private readonly authCookieService: AuthCookieService,
+    private readonly refreshTokenService: RefreshTokenService,
   ) {}
 
   @Public()
@@ -179,5 +215,122 @@ export class AuthController {
       refreshToken: result.refreshToken,
       expiresIn: result.expiresIn,
     };
+  }
+
+  @Public()
+  @UseGuards(CsrfGuard)
+  @FailClosedRateLimit()
+  @RateLimitTargets(AUTH_REFRESH_RATE_LIMITS)
+  @Post('refresh')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Rotate a refresh token',
+    description:
+      'Atomically consumes the presented refresh token and issues its single replacement under the owning session row lock. Transport shape is selected by AUTH_REFRESH_COOKIE_ENABLED.',
+  })
+  @ApiOkResponse({
+    description: 'The refresh token was rotated.',
+    schema: {
+      example: {
+        success: true,
+        data: {
+          accessToken: '<jwt>',
+          csrfToken: '<session-bound-csrf-token>',
+          expiresIn: 900,
+        },
+      },
+    },
+  })
+  @ApiBadRequestResponse({
+    description: 'The request mixed transports or contained an unexpected property.',
+  })
+  @ApiUnauthorizedResponse({
+    description:
+      'The refresh token is invalid, the session is revoked or expired, or reuse was detected.',
+  })
+  @ApiForbiddenResponse({
+    description: 'The cookie-mode Origin or CSRF check failed.',
+  })
+  async refresh(
+    @Body() dto: RefreshTokenDto,
+    @Req() request: Request,
+    @Res({ passthrough: true }) response: Response,
+  ): Promise<RefreshResponse> {
+    const cookieToken = readCookieValue(request, this.authCookieService.cookieName);
+    const hasCookie = cookieToken !== undefined;
+    const hasBodyToken = dto.refreshToken !== undefined;
+
+    if (hasCookie && hasBodyToken) {
+      throw this.validationError();
+    }
+
+    let presentedToken: string | undefined;
+
+    if (this.authCookieService.enabled) {
+      if (hasBodyToken) {
+        throw this.validationError();
+      }
+
+      presentedToken = cookieToken;
+    } else {
+      if (hasCookie) {
+        throw this.validationError();
+      }
+
+      if (!hasBodyToken) {
+        throw this.validationError();
+      }
+
+      presentedToken = dto.refreshToken;
+    }
+
+    if (!presentedToken) {
+      throw this.invalidRefreshToken();
+    }
+
+    let result: RefreshResult;
+
+    try {
+      result = await this.refreshTokenService.rotate(presentedToken, {
+        ipAddress: request.ip ?? request.socket?.remoteAddress ?? null,
+        userAgent: request.headers['user-agent'] ?? null,
+      });
+    } catch (error) {
+      if (error instanceof TokenReuseDetectedException && this.authCookieService.enabled) {
+        this.authCookieService.clearRefreshToken(response);
+      }
+
+      throw error;
+    }
+
+    if (this.authCookieService.enabled) {
+      this.authCookieService.setRefreshToken(response, result.refreshToken, result.idleTtlSeconds);
+
+      return {
+        accessToken: result.accessToken,
+        csrfToken: result.csrfToken as string,
+        expiresIn: result.expiresIn,
+      };
+    }
+
+    return {
+      accessToken: result.accessToken,
+      refreshToken: result.refreshToken,
+      expiresIn: result.expiresIn,
+    };
+  }
+
+  private validationError(): BadRequestException {
+    return new BadRequestException({
+      code: ERROR_CODES.VALIDATION_ERROR,
+      message: 'Validation failed.',
+    });
+  }
+
+  private invalidRefreshToken(): UnauthorizedException {
+    return new UnauthorizedException({
+      code: ERROR_CODES.INVALID_REFRESH_TOKEN,
+      message: 'The refresh token is invalid.',
+    });
   }
 }

@@ -25,6 +25,15 @@ describe('CsrfService', () => {
     expect(service.derive('other-session', 'token-1')).not.toBe(first);
   });
 
+  it('verifies the derived token in constant time', () => {
+    const service = createService();
+    const token = service.derive('session-id', 'token-1');
+
+    expect(service.verify('session-id', 'token-1', token)).toBe(true);
+    expect(service.verify('session-id', 'token-1', `${token}x`)).toBe(false);
+    expect(service.verify('session-id', 'token-2', token)).toBe(false);
+  });
+
   it('refuses to issue a token without a configured secret', () => {
     const configService = {
       getOrThrow: vi.fn().mockReturnValue({}),
