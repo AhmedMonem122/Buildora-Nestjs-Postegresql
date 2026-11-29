@@ -17,6 +17,7 @@ import { buildLoggerParams } from './infrastructure/logging/logger.config.js';
 import { AuthModule } from './modules/auth/auth.module.js';
 import { HealthModule } from './modules/health/health.module.js';
 import { UsersModule } from './modules/users/users.module.js';
+import { VendorsModule } from './modules/vendors/vendors.module.js';
 
 const nodeEnvironment = process.env.NODE_ENV ?? 'development';
 
@@ -39,6 +40,7 @@ const nodeEnvironment = process.env.NODE_ENV ?? 'development';
     HealthModule,
     AuthModule,
     UsersModule,
+    VendorsModule,
   ],
   providers: [
     RateLimitService,
