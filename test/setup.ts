@@ -17,3 +17,6 @@ process.env.AUTH_REFRESH_COOKIE_ENABLED ??= 'true';
 // Brevo unless it explicitly overrides EMAIL_PROVIDER with a fake provider.
 process.env.EMAIL_PROVIDER ??= 'console';
 process.env.WEB_APP_URL ??= 'http://localhost:5173';
+// Tests do not need the production anti-enumeration delay.
+process.env.AUTH_FORGOT_PASSWORD_FLOOR_MS ??= '0';
+process.env.AUTH_FORGOT_PASSWORD_JITTER_MS ??= '0';

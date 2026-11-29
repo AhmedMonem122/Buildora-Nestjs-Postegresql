@@ -10,6 +10,8 @@ import { CsrfService } from './csrf.service.js';
 import { EmailVerificationService } from './email-verification.service.js';
 import { LogoutService } from './logout.service.js';
 import { PasswordHasher } from './password-hasher.js';
+import { PasswordRecoveryService } from './password-recovery.service.js';
+import { PasswordResetService } from './password-reset.service.js';
 import { RefreshTokenService } from './refresh-token.service.js';
 import { ResendEmailVerificationService } from './resend-email-verification.service.js';
 import { SecurityEventRecorder } from './security-event.recorder.js';
@@ -30,6 +32,8 @@ import { SessionService } from './session.service.js';
     LogoutService,
     EmailVerificationService,
     ResendEmailVerificationService,
+    PasswordRecoveryService,
+    PasswordResetService,
     SecurityEventRecorder,
     CsrfGuard,
   ],

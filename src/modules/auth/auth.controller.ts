@@ -27,9 +27,11 @@ import { AllowRevokedSession } from '../../common/auth/allow-revoked-session.dec
 import type { AuthenticatedUser } from '../../common/auth/authenticated-user.interface.js';
 import { CurrentUser } from '../../common/auth/current-user.decorator.js';
 import {
+  AUTH_FORGOT_PASSWORD_RATE_LIMITS,
   AUTH_LOGIN_RATE_LIMITS,
   AUTH_LOGOUT_RATE_LIMITS,
   AUTH_REFRESH_RATE_LIMITS,
+  AUTH_RESET_PASSWORD_RATE_LIMITS,
   AUTH_REGISTER_RATE_LIMITS,
   AUTH_RESEND_VERIFICATION_RATE_LIMITS,
   AUTH_VERIFY_EMAIL_RATE_LIMITS,
@@ -41,18 +43,22 @@ import {
   RateLimitTargets,
 } from '../../common/rate-limit/rate-limit.decorator.js';
 import { AuthCookieService } from './auth-cookie.service.js';
+import { PasswordRecoveryService } from './password-recovery.service.js';
 import { AuthService } from './auth.service.js';
 import { CsrfGuard } from './csrf.guard.js';
 import { EmailVerificationService } from './email-verification.service.js';
 import { LogoutService } from './logout.service.js';
+import { ForgotPasswordDto } from './dto/forgot-password.dto.js';
 import { LoginUserDto } from './dto/login-user.dto.js';
 import { PublicUserDto } from './dto/public-user.dto.js';
 import { RefreshTokenDto } from './dto/refresh-token.dto.js';
 import { RegisterUserDto } from './dto/register-user.dto.js';
+import { ResetPasswordDto } from './dto/reset-password.dto.js';
 import { ResendVerificationDto } from './dto/resend-verification.dto.js';
 import { VerifyEmailDto } from './dto/verify-email.dto.js';
 import { readCookieValue } from './refresh-credential.js';
 import { ResendEmailVerificationService } from './resend-email-verification.service.js';
+import { PasswordResetService } from './password-reset.service.js';
 import {
   type RefreshResult,
   RefreshTokenService,
@@ -109,7 +115,17 @@ interface ResendVerificationResponse {
   message: string;
 }
 
+interface ForgotPasswordResponse {
+  message: string;
+}
+
+interface ResetPasswordResponse {
+  message: string;
+}
+
 const RESEND_VERIFICATION_MESSAGE = 'The request was accepted.';
+const FORGOT_PASSWORD_MESSAGE = 'If an account exists, a reset link was sent.';
+const RESET_PASSWORD_MESSAGE = 'Password reset successfully.';
 
 @ApiTags('Auth')
 @Controller('auth')
@@ -121,6 +137,8 @@ export class AuthController {
     private readonly logoutService: LogoutService,
     private readonly emailVerificationService: EmailVerificationService,
     private readonly resendEmailVerificationService: ResendEmailVerificationService,
+    private readonly passwordRecoveryService: PasswordRecoveryService,
+    private readonly passwordResetService: PasswordResetService,
   ) {}
 
   @Public()
@@ -223,6 +241,58 @@ export class AuthController {
     await this.resendEmailVerificationService.resend(user.userId, dto.email);
 
     return { message: RESEND_VERIFICATION_MESSAGE };
+  }
+
+  @Public()
+  @FailClosedRateLimit()
+  @RateLimitTargets(AUTH_FORGOT_PASSWORD_RATE_LIMITS)
+  @Post('forgot-password')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @ApiOperation({
+    summary: 'Request a password reset link',
+    description:
+      'Always returns the same 202. A single-use link is issued and delivered only for an ACTIVE account; delivery failures never change the response.',
+  })
+  @ApiAcceptedResponse({
+    description: 'The request was accepted; no account state is disclosed.',
+    schema: { example: { success: true, data: { message: FORGOT_PASSWORD_MESSAGE } } },
+  })
+  async forgotPassword(@Body() dto: ForgotPasswordDto): Promise<ForgotPasswordResponse> {
+    await this.passwordRecoveryService.forgotPassword(dto.email);
+
+    return { message: FORGOT_PASSWORD_MESSAGE };
+  }
+
+  @Public()
+  @FailClosedRateLimit()
+  @RateLimitTargets(AUTH_RESET_PASSWORD_RATE_LIMITS)
+  @Post('reset-password')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Reset a password with a single-use token',
+    description:
+      'Consumes one PASSWORD_RESET token, applies the password policy, and revokes every session and outstanding reset token.',
+  })
+  @ApiOkResponse({
+    description: 'The password was reset.',
+    schema: { example: { success: true, data: { message: RESET_PASSWORD_MESSAGE } } },
+  })
+  @ApiBadRequestResponse({
+    description: 'The token is malformed, unknown, expired, consumed, or superseded.',
+    schema: {
+      example: {
+        success: false,
+        error: { code: 'INVALID_TOKEN', message: 'The token is invalid or has expired.' },
+      },
+    },
+  })
+  async resetPassword(@Body() dto: ResetPasswordDto): Promise<ResetPasswordResponse> {
+    await this.passwordResetService.resetPassword({
+      token: dto.token,
+      newPassword: dto.newPassword,
+    });
+
+    return { message: RESET_PASSWORD_MESSAGE };
   }
 
   @Public()

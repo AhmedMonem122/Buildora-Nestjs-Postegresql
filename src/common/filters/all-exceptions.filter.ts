@@ -13,6 +13,7 @@ interface NormalizedError {
   code: ErrorCode;
   message: string;
   details?: unknown;
+  vendorIds?: string[];
 }
 
 const HTTP_STATUS_TOO_MANY_REQUESTS = 429;
@@ -62,6 +63,9 @@ export class AllExceptionsFilter implements ExceptionFilter {
         timestamp: new Date().toISOString(),
         path: request.originalUrl ?? request.url,
         method: request.method,
+        ...(normalizedError.vendorIds === undefined
+          ? {}
+          : { vendorIds: normalizedError.vendorIds }),
       },
     };
 
@@ -143,6 +147,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
     const responseMessage = responseBody.message;
     const explicitCode = responseBody.code;
     const code = isKnownErrorCode(explicitCode) ? explicitCode : defaultCode;
+    const vendorIds = this.allowedVendorIds(code, responseBody.meta);
 
     if (Array.isArray(responseMessage)) {
       return {
@@ -154,9 +159,24 @@ export class AllExceptionsFilter implements ExceptionFilter {
     }
 
     if (typeof responseMessage === 'string' && responseMessage.length > 0) {
-      return { status, code, message: responseMessage };
+      return { status, code, message: responseMessage, ...(vendorIds ? { vendorIds } : {}) };
     }
 
-    return { status, code, message: exception.message };
+    return { status, code, message: exception.message, ...(vendorIds ? { vendorIds } : {}) };
+  }
+
+  /** §14: only LAST_VENDOR_OWNER may add vendorIds to top-level meta. */
+  private allowedVendorIds(code: ErrorCode, meta: unknown): string[] | undefined {
+    if (code !== ERROR_CODES.LAST_VENDOR_OWNER || !isRecord(meta)) {
+      return undefined;
+    }
+
+    const vendorIds = meta.vendorIds;
+
+    if (!Array.isArray(vendorIds) || !vendorIds.every((id) => typeof id === 'string')) {
+      return undefined;
+    }
+
+    return vendorIds;
   }
 }

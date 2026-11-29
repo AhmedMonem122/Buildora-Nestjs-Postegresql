@@ -15,6 +15,7 @@ export interface ApiErrorMeta {
   timestamp: string;
   path: string;
   method: string;
+  vendorIds?: string[];
 }
 
 export interface ApiErrorResponse {

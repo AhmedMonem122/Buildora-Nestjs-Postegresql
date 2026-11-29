@@ -111,6 +111,24 @@ export class EnvironmentVariables {
   @Min(1)
   AUTH_EMAIL_VERIFICATION_TTL_HOURS: number = 24;
 
+  /** Password-reset links are single-use and expire within this window. */
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  AUTH_PASSWORD_RESET_TTL_MINUTES: number = 30;
+
+  /** Both branches of forgot-password wait at least this long (§12.6). */
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  AUTH_FORGOT_PASSWORD_FLOOR_MS: number = 750;
+
+  /** Bounded random addition to the forgot-password response floor. */
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  AUTH_FORGOT_PASSWORD_JITTER_MS: number = 250;
+
   /** Argon2id memory cost in KiB (§15). */
   @Type(() => Number)
   @IsInt()
@@ -327,6 +345,13 @@ export function validateEnvironment(config: Record<string, unknown>): Environmen
     pushError(
       'AUTH_SESSION_TOUCH_INTERVAL_SECONDS must be less than AUTH_REFRESH_IDLE_TTL_DAYS × 86400',
     );
+  }
+
+  if (
+    validatedConfig.AUTH_FORGOT_PASSWORD_FLOOR_MS + validatedConfig.AUTH_FORGOT_PASSWORD_JITTER_MS >
+    5_000
+  ) {
+    pushError('AUTH_FORGOT_PASSWORD_FLOOR_MS + AUTH_FORGOT_PASSWORD_JITTER_MS must be <= 5000');
   }
 
   // The dummy hash must use the same Argon2id costs as real hashes, otherwise

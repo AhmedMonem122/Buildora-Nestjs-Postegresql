@@ -64,3 +64,18 @@ export const AUTH_VERIFY_EMAIL_RATE_LIMITS = [
 export const AUTH_RESEND_VERIFICATION_RATE_LIMITS = [
   { scope: 'resend-verification-user', subject: 'auth.user', limit: 3, windowMs: 15 * 60_000 },
 ] as const;
+
+/**
+ * §12.10: password recovery is bounded by both IP and canonical email. Both
+ * counters are cumulative and use a fail-closed store.
+ */
+export const AUTH_FORGOT_PASSWORD_RATE_LIMITS = [
+  { scope: 'forgot-password-ip', subject: 'ip', limit: 3, windowMs: 15 * 60_000 },
+  { scope: 'forgot-password-email', subject: 'body.email', limit: 3, windowMs: 15 * 60_000 },
+] as const;
+
+/** §12.10: reset attempts are bounded by IP and canonical email. */
+export const AUTH_RESET_PASSWORD_RATE_LIMITS = [
+  { scope: 'reset-password-ip', subject: 'ip', limit: 5, windowMs: 15 * 60_000 },
+  { scope: 'reset-password-email', subject: 'body.email', limit: 5, windowMs: 15 * 60_000 },
+] as const;

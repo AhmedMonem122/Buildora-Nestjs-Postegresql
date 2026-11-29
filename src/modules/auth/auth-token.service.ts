@@ -29,13 +29,17 @@ export interface IssuedEmailVerificationToken {
   expiresAt: Date;
 }
 
+export type IssuedPasswordResetToken = IssuedEmailVerificationToken;
+
 @Injectable()
 export class AuthTokenService {
   private readonly verificationTtlMs: number;
+  private readonly passwordResetTtlMs: number;
 
   constructor(configService: ConfigService) {
     const auth = configService.getOrThrow<AuthConfig>('auth');
     this.verificationTtlMs = auth.emailVerificationTtlHours * 60 * 60_000;
+    this.passwordResetTtlMs = (auth.passwordResetTtlMinutes ?? 30) * 60_000;
   }
 
   /**
@@ -68,6 +72,40 @@ export class AuthTokenService {
       data: {
         userId,
         type: 'EMAIL_VERIFICATION',
+        tokenHash,
+        expiresAt,
+      },
+    });
+
+    return { token, tokenHash, expiresAt };
+  }
+
+  /**
+   * §6.4/§12.6: issue a single-use password reset token inside the caller's
+   * transaction. The caller holds the owning users row FOR UPDATE.
+   */
+  async issuePasswordReset(
+    userId: string,
+    tx: Prisma.TransactionClient,
+  ): Promise<IssuedPasswordResetToken> {
+    const token = createOpaqueToken();
+    const tokenHash = hashToken(token);
+    const expiresAt = new Date(Date.now() + this.passwordResetTtlMs);
+
+    await tx.authToken.updateMany({
+      where: {
+        userId,
+        type: 'PASSWORD_RESET',
+        consumedAt: null,
+        revokedAt: null,
+      },
+      data: { revokedAt: new Date() },
+    });
+
+    await tx.authToken.create({
+      data: {
+        userId,
+        type: 'PASSWORD_RESET',
         tokenHash,
         expiresAt,
       },

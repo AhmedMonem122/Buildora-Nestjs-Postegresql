@@ -9,8 +9,19 @@ import {
   buildVerificationUrl,
   EMAIL_VERIFICATION_TAG,
 } from './templates/email-verification.js';
+import {
+  buildPasswordResetTemplate,
+  buildPasswordResetUrl,
+  PASSWORD_RESET_TAG,
+} from './templates/password-reset.js';
 
 export interface SendEmailVerificationInput {
+  userId: string;
+  email: string;
+  token: string;
+}
+
+export interface SendPasswordResetInput {
   userId: string;
   email: string;
   token: string;
@@ -48,6 +59,24 @@ export class EmailService {
       await this.provider.send(message);
     } catch (error) {
       this.logDeliveryFailure(error, input.userId, EMAIL_VERIFICATION_TAG);
+    }
+  }
+
+  async sendPasswordReset(input: SendPasswordResetInput): Promise<void> {
+    const resetUrl = buildPasswordResetUrl(this.config.webAppUrl, input.token);
+    const template = buildPasswordResetTemplate(resetUrl);
+    const message: EmailMessage = {
+      to: { email: input.email },
+      subject: template.subject,
+      html: template.html,
+      text: template.text,
+      tags: [PASSWORD_RESET_TAG],
+    };
+
+    try {
+      await this.provider.send(message);
+    } catch (error) {
+      this.logDeliveryFailure(error, input.userId, PASSWORD_RESET_TAG);
     }
   }
 

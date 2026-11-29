@@ -40,7 +40,8 @@ function validationExceptionFactory(errors: ValidationError[]): BadRequestExcept
     property: error.property,
     constraints: error.constraints,
   }));
-  const isPasswordFailure = errors.some((error) => error.property === 'password');
+  const credentialFields = new Set(['password', 'newPassword', 'currentPassword']);
+  const isPasswordFailure = errors.some((error) => credentialFields.has(error.property));
 
   return new BadRequestException({
     code: isPasswordFailure ? ERROR_CODES.PASSWORD_POLICY_VIOLATION : ERROR_CODES.VALIDATION_ERROR,

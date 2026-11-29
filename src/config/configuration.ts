@@ -99,6 +99,9 @@ export interface AuthConfig {
   passwordMinLength: number;
   passwordMaxLength: number;
   emailVerificationTtlHours: number;
+  passwordResetTtlMinutes: number;
+  forgotPasswordFloorMs: number;
+  forgotPasswordJitterMs: number;
   argon2: Argon2Config;
   loginDummyHash: string;
   jwt: JwtConfig;
@@ -229,6 +232,9 @@ export function configuration(): Configuration {
       passwordMinLength: AUTH_PASSWORD_MIN_LENGTH,
       passwordMaxLength: AUTH_PASSWORD_MAX_LENGTH,
       emailVerificationTtlHours: readPositiveInteger('AUTH_EMAIL_VERIFICATION_TTL_HOURS', 24),
+      passwordResetTtlMinutes: readPositiveInteger('AUTH_PASSWORD_RESET_TTL_MINUTES', 30),
+      forgotPasswordFloorMs: readNonNegativeInteger('AUTH_FORGOT_PASSWORD_FLOOR_MS', 750),
+      forgotPasswordJitterMs: readNonNegativeInteger('AUTH_FORGOT_PASSWORD_JITTER_MS', 250),
       argon2: {
         memoryKiB: readPositiveInteger('ARGON2_MEMORY_KIB', 19_456),
         timeCost: readPositiveInteger('ARGON2_TIME_COST', 2),
