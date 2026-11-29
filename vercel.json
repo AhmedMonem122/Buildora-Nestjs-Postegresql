@@ -1,7 +1,11 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": "nestjs",
-  "maxDuration": 45,
   "installCommand": "npm ci --include=dev --no-audit --no-fund",
-  "buildCommand": "(test -x node_modules/.bin/nest || npm ci --include=dev --no-audit --no-fund) && npm run build"
+  "buildCommand": "(test -x node_modules/.bin/nest || npm ci --include=dev --no-audit --no-fund) && npm run build",
+  "functions": {
+    "src/main.ts": {
+      "maxDuration": 45
+    }
+  }
 }
