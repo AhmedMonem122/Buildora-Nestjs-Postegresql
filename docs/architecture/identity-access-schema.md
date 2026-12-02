@@ -9084,8 +9084,9 @@ duplicates AS (
   -- duplicate ACL tuples: only rows sharing the complete ACL tuple are flagged.
   -- grantor is part of the grouping key so legitimate grants from different
   -- grantors are not treated as duplicates. grantee is filtered to exactly one
-  -- target role (target CTE invariant), so it is constant and need not be a
-  -- grouping key, but is retained in actual for tuple completeness.
+  -- target role (target CTE invariant),
+  -- but is explicitly retained in the grouping key so duplicate detection
+  -- uses the complete ACL tuple.
   SELECT table_name, column_name, privilege_type, is_grantable, grantor, grantee
   FROM actual
   GROUP BY table_name, column_name, privilege_type, is_grantable, grantor, grantee
