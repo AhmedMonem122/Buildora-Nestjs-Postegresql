@@ -8462,11 +8462,12 @@ email-verified user, an unknown user, a non-`ACTIVE` user, or an unverified user
 Point it at an unreachable database, or revoke/omit the function `EXECUTE`, →
 exit `5`. Case-different email resolves to the same user. Output contains only
 the documented status/canonical email/role key on success, no token or secret,
-and no raw SQL or connection detail on failure. Assert the CLI login cannot
-issue `SELECT ... FROM public.users FOR SHARE`, `SELECT ... FROM
-public.platform_roles FOR UPDATE`, or an `INSERT` on `public.user_platform_roles`
-directly (`42501`); the same ordered locks and insert succeed only through
-`public.grant_bootstrap_super_admin(text)`. Assert the function is `SECURITY DEFINER`, owned by a `NOLOGIN` definer with no
+and no raw SQL or connection detail on failure. Assert that the
+`buildora_bootstrap` login role cannot directly execute `SELECT`, `INSERT`,
+`UPDATE`, or `DELETE` against `public.users`, `public.platform_roles`, or
+`public.user_platform_roles` (`42501`). The bootstrap role must have no direct
+table privileges; the same ordered locking operations and grant insertion must
+succeed only through `public.grant_bootstrap_super_admin(text)`. Assert the function is `SECURITY DEFINER`, owned by a `NOLOGIN` definer with no
 final schema `CREATE` or role membership of any kind (including no surviving
 PostgreSQL 16 automatic `CREATEROLE` membership), and has exactly
 `search_path = pg_catalog, public, pg_temp`. Assert through the effective ACL
