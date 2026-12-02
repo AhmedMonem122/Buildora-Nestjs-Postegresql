@@ -9047,18 +9047,18 @@ actual_privileges AS (
 ),
 expected(table_name, column_name, privilege_type) AS (
   VALUES
-    ('users','id','SELECT'),
-    ('users','email','SELECT'),
-    ('users','status','SELECT'),
-    ('users','email_verified_at','SELECT'),
-    ('users','updated_at','UPDATE'),
-    ('platform_roles','id','SELECT'),
-    ('platform_roles','key','SELECT'),
-    ('platform_roles','updated_at','UPDATE'),
-    ('user_platform_roles','user_id','SELECT'),
-    ('user_platform_roles','platform_role_id','SELECT'),
-    ('user_platform_roles','user_id','INSERT'),
-    ('user_platform_roles','platform_role_id','INSERT')
+    ('users'::name,'id'::name,'SELECT'),
+    ('users'::name,'email'::name,'SELECT'),
+    ('users'::name,'status'::name,'SELECT'),
+    ('users'::name,'email_verified_at'::name,'SELECT'),
+    ('users'::name,'updated_at'::name,'UPDATE'),
+    ('platform_roles'::name,'id'::name,'SELECT'),
+    ('platform_roles'::name,'key'::name,'SELECT'),
+    ('platform_roles'::name,'updated_at'::name,'UPDATE'),
+    ('user_platform_roles'::name,'user_id'::name,'SELECT'),
+    ('user_platform_roles'::name,'platform_role_id'::name,'SELECT'),
+    ('user_platform_roles'::name,'user_id'::name,'INSERT'),
+    ('user_platform_roles'::name,'platform_role_id'::name,'INSERT')
 ),
 missing AS (
   SELECT e.* FROM expected e
