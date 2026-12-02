@@ -757,7 +757,7 @@ This subsection is the single source of truth for lock ordering. Every flow in
 | Administrative user suspension (access-reducing, invariant guard, M7) | `users` (`FOR UPDATE`: target) → `vendors` (ascending id; ownership guard excluding the target) → `platform_roles` (unconditional `FOR UPDATE`, ascending id; last-administrator guard) → `auth_tokens` → `sessions` → `session_tokens` |
 | Administrative user reactivation (access-granting account-state writer, M7/F7; revision 10.4) | `users` (`FOR UPDATE`: actor + target in ascending id order, one statement; actor `status = 'ACTIVE'` and `platform.user.manage` revalidated, target `status = 'SUSPENDED'` rechecked under the locks) → conditional `UPDATE users SET status = 'ACTIVE', suspended_at = NULL, deactivated_at = NULL WHERE id = $targetId AND status = 'SUSPENDED'` with `rowCount = 1`; no vendor, `platform_roles`, `auth_tokens`, `sessions`, or `session_tokens` lock because reactivation only adds an eligible owner/administrator and cannot reduce an invariant; `SUSPENDED → ACTIVE` only, never `INACTIVE → ACTIVE` |
 | Platform grant **removal** or permission removal from an administrator role (future; §18.6) | `users` (affected users `FOR KEY SHARE`, ascending id) → `platform_roles` (`FOR UPDATE`, ascending id; last-administrator guard re-evaluated against the **resulting** grant set) → `user_platform_roles` / `platform_role_permissions` |
-| Platform role **grant only** (bootstrap CLI; §19) | The CLI connects only as `buildora_bootstrap` and calls the narrow `SECURITY DEFINER` function `public.grant_bootstrap_super_admin(text)` (§18.5). That function takes `users` (`FOR KEY SHARE` on the target user) → `platform_roles` (`FOR KEY SHARE` on the seeded `SUPER_ADMIN` role) → `user_platform_roles` insert with `ON CONFLICT ... DO NOTHING`, in that order, using the function owner's privileges. The bootstrap login role executes no locking statement and has no direct table DML; it has only `EXECUTE` on the function. The definer satisfies PostgreSQL's locking-read rule with column-scoped `UPDATE (updated_at)` on each locked table, not table-wide `UPDATE`; it issues no `UPDATE` statement. The runtime role keeps `SELECT` only on `user_platform_roles`. Grant-only cannot remove an administrator, so no invariant re-count is needed, but the explicit ordered locks match the `FOR UPDATE` paths, order the implicit FK locks, and avoid deadlock (§18.5, §19). |
+| Platform role **grant only** (bootstrap CLI; §19) | The CLI connects only as `buildora_bootstrap` and calls the narrow `SECURITY DEFINER` function `public.grant_bootstrap_super_admin(text)` (§18.5). That function takes `users` (`FOR SHARE` on the target user) → `platform_roles` (`FOR UPDATE` on the seeded `SUPER_ADMIN` role) → `user_platform_roles` insert with `ON CONFLICT ... DO NOTHING`, in that order, using the function owner's privileges. The bootstrap login role executes no locking statement and has no direct table DML; it has only `EXECUTE` on the function. The definer satisfies PostgreSQL's row-locking privilege rule with column-scoped `UPDATE (updated_at)` on each locked table, not table-wide `UPDATE`; it issues no `UPDATE` statement. `FOR SHARE` is the weakest user-row mode that conflicts with an ordinary `UPDATE` to `status` or `email_verified_at` (which takes only `FOR NO KEY UPDATE`), while `FOR UPDATE` on the role row also blocks the foreign-key `KEY SHARE` check from any concurrent grant insert. The runtime role keeps `SELECT` only on `user_platform_roles`. Grant-only cannot remove an administrator, so no invariant re-count is needed, but the explicit ordered locks match the `FOR UPDATE` paths, order the implicit FK locks, and avoid deadlock (§18.5, §19). The function runs under the default PostgreSQL `READ COMMITTED` isolation level; no higher isolation is assumed or required. Eligibility (`ACTIVE` status and non-null `email_verified_at`) is evaluated at grant time under the user lock; the grant does not imply the target user remains `ACTIVE` afterward, and later suspension continues to be enforced by the existing authorization logic. |
 | Ownership transfer (access-granting) | `users` (`FOR KEY SHARE`: actor + target, ascending User ID; both statuses and target email revalidated) → `vendors` (`FOR UPDATE`; status gate) → `vendor_members` (ascending member ID: actor + target) → `vendor_roles` (owner role) / `vendor_member_roles` |
 | Co-owner addition (access-granting) | `users` (`FOR KEY SHARE`: actor + target, ascending User ID; both statuses and target email revalidated) → `vendors` (`FOR UPDATE`; status gate) → `vendor_members` (ascending member ID: actor + target) → `vendor_roles` (owner role) / `vendor_member_roles` |
 | Co-owner removal (access-reducing, invariant guard) | `vendors` (`FOR UPDATE`; status gate) → `vendor_members` (tenant-scoped `FOR UPDATE` predicate includes `vendor_id = $vendorId`) → `vendor_roles` (owner role) / `vendor_member_roles`; no `users` lock |
@@ -6095,7 +6095,7 @@ exists in any environment.
 | `buildora_app` | API runtime | No | DML on domain tables; no DDL, no `TRUNCATE`, no `DELETE` on append-only history |
 | `buildora_pruner` | `scripts/prune-auth-data.mjs` only | No | `SELECT`/`DELETE` on the prunable tables only |
 | `buildora_bootstrap` | `scripts/grant-platform-role.mjs` only (§19) | No | Login role: `CONNECT`, `USAGE` on `public`, and `EXECUTE` on `public.grant_bootstrap_super_admin(text)` only; **no direct table DML and no DDL** |
-| `buildora_bootstrap_definer` | Database function owner only (§19); **no connections** | No | `NOLOGIN` owner of the narrow `SECURITY DEFINER` function; final grants are `USAGE` on `public`, `SELECT (id, email, status)` and `UPDATE (updated_at)` on `users`, `SELECT (id, key)` and `UPDATE (updated_at)` on `platform_roles`, and `INSERT (user_id, platform_role_id)` on `user_platform_roles`; no permanent schema `CREATE`/DDL, no `DELETE`, no unrelated tables, no role membership (including no automatic `CREATEROLE` membership), and no `LOGIN` |
+| `buildora_bootstrap_definer` | Database function owner only (§19); **no connections** | No | `NOLOGIN` owner of the narrow `SECURITY DEFINER` function; final grants are `USAGE` on `public`, `SELECT (id, email, status, email_verified_at)` and `UPDATE (updated_at)` on `users`, `SELECT (id, key)` and `UPDATE (updated_at)` on `platform_roles`, and `SELECT (user_id, platform_role_id)` plus `INSERT (user_id, platform_role_id)` on `user_platform_roles`; no permanent schema `CREATE`/DDL, no `DELETE`, no unrelated tables, no role membership (including no automatic `CREATEROLE` membership), and no `LOGIN` |
 | `buildora_observer` | Test harness only (§20) | No | `pg_read_all_stats`; no table privileges at all |
 
 **Separation rules.**
@@ -6128,12 +6128,19 @@ exists in any environment.
   any domain table; its only domain privilege is `EXECUTE` on
   `public.grant_bootstrap_super_admin(text)`. That function is owned by a
   dedicated `NOLOGIN` definer role with column-scoped `SELECT` on only the
-  columns read, column-scoped `UPDATE (updated_at)` on each locked table to
-  satisfy PostgreSQL's `FOR KEY SHARE` privilege rule, and column-scoped
-  `INSERT` on `user_platform_roles`. The definer cannot log in, issues no
+  columns read (including `users.email_verified_at` and the
+  `user_platform_roles` key columns), column-scoped `UPDATE (updated_at)` on each
+  locked table to satisfy PostgreSQL's row-locking privilege rule, and
+  column-scoped `SELECT`/`INSERT` on `user_platform_roles`. The definer cannot
+  log in, issues no
   `UPDATE`, has no permanent `CREATE`/DDL, no `DELETE`, no unrelated table
   access, and no final role membership. The runtime role keeps `SELECT` only on
-  `user_platform_roles` and cannot grant platform roles (§4.1, §19). Granting
+  `user_platform_roles` and cannot grant platform roles (§4.1, §19). Whether the
+  definer also needs an explicit `USAGE` grant on `public.user_status` (used by
+  the function's `v_user_state` variable) is unresolved: it depends on the live
+  ACLs and default privileges of that type in the target database, which this
+  document cannot verify. Treat it as an open question requiring a live
+  PostgreSQL check; do not assume it is granted by `USAGE` on schema `public`. Granting
   `UPDATE` directly to `buildora_bootstrap` or a table-wide `UPDATE` to the
   definer is explicitly rejected: the locking privilege rule is satisfied by
   the narrow definer identity, not by widening the CLI login role or by
@@ -6246,17 +6253,21 @@ GRANT buildora_bootstrap_definer TO CURRENT_USER
 
 -- Definer's permanent privileges after provisioning. SELECT is limited to the
 -- columns actually read. UPDATE (updated_at) on each locked table is the
--- narrowest privilege PostgreSQL accepts for SELECT ... FOR KEY SHARE; the
--- function contains no UPDATE statement and changes no domain data through it.
+-- narrowest privilege PostgreSQL accepts for any row-locking clause
+-- (FOR KEY SHARE, FOR SHARE, FOR NO KEY UPDATE, or FOR UPDATE); this function
+-- uses FOR SHARE on users and FOR UPDATE on platform_roles. It contains no
+-- UPDATE statement and changes no domain data through it.
 GRANT USAGE  ON SCHEMA public      TO buildora_bootstrap_definer;
 REVOKE CREATE ON SCHEMA public FROM buildora_bootstrap_definer;
-GRANT SELECT (id, email, status) ON public.users
+GRANT SELECT (id, email, status, email_verified_at) ON public.users
   TO buildora_bootstrap_definer;
 GRANT UPDATE (updated_at) ON public.users
   TO buildora_bootstrap_definer;
 GRANT SELECT (id, key) ON public.platform_roles
   TO buildora_bootstrap_definer;
 GRANT UPDATE (updated_at) ON public.platform_roles
+  TO buildora_bootstrap_definer;
+GRANT SELECT (user_id, platform_role_id) ON public.user_platform_roles
   TO buildora_bootstrap_definer;
 GRANT INSERT (user_id, platform_role_id) ON public.user_platform_roles
   TO buildora_bootstrap_definer;
@@ -6274,30 +6285,37 @@ SECURITY DEFINER
 SET search_path = pg_catalog, public, pg_temp
 AS $fn$
 DECLARE
-  v_user_id    uuid;
-  v_user_email text;
-  v_user_state public.user_status;
-  v_role_id    uuid;
-  v_inserted   integer;
+  v_user_id            uuid;
+  v_user_email         text;
+  v_user_state         public.user_status;
+  v_user_verified_at   timestamptz;
+  v_role_id            uuid;
+  v_inserted           integer;
 BEGIN
-  -- Level 1 first: lock and re-read the target user under the lock.
-  SELECT u.id, u.email, u.status
-    INTO v_user_id, v_user_email, v_user_state
+  -- Level 1 first: lock and re-read the target user under the lock. FOR SHARE
+  -- conflicts with the FOR NO KEY UPDATE taken by an ordinary status or
+  -- email-verification write, unlike FOR KEY SHARE.
+  SELECT u.id, u.email, u.status, u.email_verified_at
+    INTO v_user_id, v_user_email, v_user_state, v_user_verified_at
     FROM public.users AS u
    WHERE u.email = p_canonical_email
-     FOR KEY SHARE;
+     FOR SHARE;
 
-  -- "user_not_found" also covers an existing non-ACTIVE user; no write occurs.
-  IF v_user_id IS NULL OR v_user_state <> 'ACTIVE' THEN
+  -- "user_not_found" also covers an existing user that is not ACTIVE or whose
+  -- email is not verified; no write occurs.
+  IF v_user_id IS NULL
+     OR v_user_state <> 'ACTIVE'
+     OR v_user_verified_at IS NULL THEN
     RETURN QUERY SELECT 'user_not_found'::text, p_canonical_email, 'SUPER_ADMIN'::text;
     RETURN;
   END IF;
 
-  -- Level 2b second: lock the seeded role only after the user lock.
+  -- Level 2b second: lock the seeded role only after the user lock. FOR UPDATE
+  -- also blocks the FK KEY SHARE check from any concurrent grant insert.
   SELECT r.id INTO v_role_id
     FROM public.platform_roles AS r
    WHERE r.key = 'SUPER_ADMIN'
-     FOR KEY SHARE;
+     FOR UPDATE;
 
   IF v_role_id IS NULL THEN
     RETURN QUERY SELECT 'platform_role_not_found'::text, v_user_email, 'SUPER_ADMIN'::text;
@@ -6305,7 +6323,8 @@ BEGIN
   END IF;
 
   -- Idempotent grant-only operation; both implicit FK KEY SHARE checks
-  -- now meet locks already held in the canonical order.
+  -- now meet locks already held in the canonical order. The held FOR UPDATE on
+  -- the role row also excludes a concurrent direct grant for the same role.
   INSERT INTO public.user_platform_roles (user_id, platform_role_id)
   VALUES (v_user_id, v_role_id)
   ON CONFLICT (user_id, platform_role_id) DO NOTHING;
@@ -6954,9 +6973,10 @@ including no automatic `CREATEROLE` membership.
 `PUBLIC EXECUTE` is revoked, the only granted role other than the owner is
 `buildora_bootstrap`, and no unrelated role can execute the function. The
 function body still contains no `UPDATE` statement; `UPDATE (updated_at)` is
-present solely because PostgreSQL's documented rule for
-`FOR KEY SHARE` requires `UPDATE` privilege on at least one column of each locked
-table.
+present solely because PostgreSQL's documented rule for any row-locking clause
+(`FOR KEY SHARE`, `FOR SHARE`, `FOR NO KEY UPDATE`, or `FOR UPDATE`) requires
+`UPDATE` privilege on at least one column of each locked table. The function's
+locking reads use `FOR SHARE` on `users` and `FOR UPDATE` on `platform_roles`.
 
 The pinned setting remains, unchanged by 10.9,
 `SET search_path = pg_catalog, public, pg_temp`, placing `pg_temp` explicitly
@@ -7036,9 +7056,10 @@ model rather than silently assuming a superuser or weakening the boundary.
   surviving membership involving the definer in either direction (granted role or
   member). Assert from
   `information_schema.role_column_grants` that its only column grants are
-  `SELECT (id, email, status)` and `UPDATE (updated_at)` on `users`,
-  `SELECT (id, key)` and `UPDATE (updated_at)` on `platform_roles`, and
-  `INSERT (user_id, platform_role_id)` on `user_platform_roles`; no table-wide
+  `SELECT (id, email, status, email_verified_at)` and `UPDATE (updated_at)` on
+  `users`, `SELECT (id, key)` and `UPDATE (updated_at)` on `platform_roles`, and
+  `SELECT (user_id, platform_role_id)` and `INSERT (user_id, platform_role_id)`
+  on `user_platform_roles`; no table-wide
   `SELECT`, `UPDATE`, `INSERT`, or `DELETE` and no unrelated table appears. From
   `pg_proc`, assert `prosecdef = true`, owner `buildora_bootstrap_definer`,
   `proconfig` exactly `ARRAY['search_path=pg_catalog, public, pg_temp']::text[]`,
@@ -7182,7 +7203,7 @@ WHERE grantee = 'buildora_bootstrap_definer'
   AND table_schema = 'public'
   AND table_name IN ('users', 'platform_roles', 'user_platform_roles')
 ORDER BY table_name, column_name, privilege_type;
--- expected: exactly the nine column grants listed above
+-- expected: exactly the twelve column grants listed above
 
 SELECT 1
 FROM pg_auth_members m
@@ -7381,9 +7402,9 @@ added:
    call before it runs; no direct DML statement is approved. The procedure is not
    available to a single administrator acting alone.
 3. **Use an existing account; never create one.** The DBA grants an existing
-   platform role to an existing `ACTIVE` user whose identity has been verified
-   out of band. The procedure does not create a user, does not set a password,
-   and does not bypass authentication: the recovered administrator still logs in
+   platform role to an existing `ACTIVE`, email-verified user whose identity has
+   been verified out of band. The procedure does not create a user, does not set
+   a password, and does not bypass authentication: the recovered administrator still logs in
    through the normal flow, with the normal rate limits and session rules.
 4. **Execute the smallest grant — function-mediated DML, no DDL exception.**
    The only authorized operation is the reviewed first-admin CLI invocation
@@ -7396,9 +7417,10 @@ added:
 
    The function performs the single `INSERT ... ON CONFLICT (user_id,
    platform_role_id) DO NOTHING` after taking the canonical user-then-role locks,
-   rechecking `ACTIVE` status, validating the seeded `SUPER_ADMIN` role, and
-   applying its idempotency contract. A direct `INSERT` from a DBA, migration, or
-   operator session is not authorized, even though the underlying write is DML.
+   rechecking `ACTIVE` status and verified email, validating the seeded
+   `SUPER_ADMIN` role, and applying its idempotency contract. A direct `INSERT`
+   from a DBA, migration, or operator session is not authorized, even though the
+   underlying write is DML.
    No `CREATE`, `ALTER`, `DROP`, `TRUNCATE`, `GRANT`, or ownership change is
    authorized by break-glass. If the table, role, CLI, or function is missing,
    the procedure stops and the missing object is handled by a separate reviewed
@@ -7553,15 +7575,16 @@ privilege and is not an exception to this rule.
     value for output. Input that cannot be mapped to a canonical value is a
     usage error and maps to the existing exit code `2`; no canonical value is
     produced, no lookup is attempted, and no write occurs. A successfully
-    canonicalized value that matches no eligible `ACTIVE` user returns
-    `user_not_found` and maps to exit code `3`.
+    canonicalized value that matches no eligible `ACTIVE`, email-verified user
+    returns `user_not_found` and maps to exit code `3`.
   - It must connect only with `buildora_bootstrap` (never the runtime or
     migration credential) and call the reviewed `SECURITY DEFINER` function
     `public.grant_bootstrap_super_admin(canonical_email)` (§18.5). The CLI
-    itself issues no `SELECT ... FOR KEY SHARE` and has no direct table DML.
-    The function takes the two explicit locks in canonical order — user first,
-    then the seeded `SUPER_ADMIN` role (§4.1) — reads the target's `ACTIVE`
-    status under the user lock, and inserts the grant with
+    itself issues no row-locking `SELECT` and has no direct table DML.
+    The function takes the two explicit locks in canonical order — user first
+    (`FOR SHARE`), then the seeded `SUPER_ADMIN` role (`FOR UPDATE`) (§4.1) —
+    reads the target's `ACTIVE` status and verified email under the user lock,
+    and inserts the grant with
     `INSERT ... ON CONFLICT (user_id, platform_role_id) DO NOTHING`. Relying on
     the implicit FK locks alone can take the two levels in the opposite order
     to a suspension and deadlock (`40P01`); pre-locking both rows in order
@@ -7574,10 +7597,10 @@ privilege and is not an exception to this rule.
     (including the already-granted case), `2` usage error (missing or extra
     argument, or email input that cannot be mapped to the canonical form), `3`
     user not found after successful canonicalization (including an existing user
-    that is not `ACTIVE`, because it is not an eligible bootstrap target), `4`
-    platform role not found (a role argument other than the reviewed
-    `SUPER_ADMIN` key, or the seeded `SUPER_ADMIN` row is absent), `5`
-    database/connection error. An unknown key is still an error, never a
+    that is not `ACTIVE` or whose email is not verified, because it is not an
+    eligible bootstrap target), `4` platform role not found (a role argument
+    other than the reviewed `SUPER_ADMIN` key, or the seeded `SUPER_ADMIN` row is
+    absent), `5` database/connection error. An unknown key is still an error, never a
     fallback to another role. Anything non-zero must leave the database
     unchanged. Invalid/unmappable email input is classified before the function
     call and uses `2`; it is never reported as `user_not_found`. The function
@@ -8432,15 +8455,16 @@ with `already granted`, exactly one `user_platform_roles` row. Missing/extra
 argument → exit `2`, no write. Email input that cannot be mapped to the
 canonical form (for example a non-ASCII or malformed address) → exit `2`; assert
 no canonical value is produced, no function call or user lookup occurs, and no
-database row changes. A canonicalized email with no eligible `ACTIVE` user, an
-unknown user, or a non-`ACTIVE` user → exit `3`. Non-`SUPER_ADMIN` role argument
-or missing seeded `SUPER_ADMIN` role → exit `4`.
+database row changes. A canonicalized email with no eligible `ACTIVE`,
+email-verified user, an unknown user, a non-`ACTIVE` user, or an unverified user
+→ exit `3`. Non-`SUPER_ADMIN` role argument or missing seeded `SUPER_ADMIN` role
+→ exit `4`.
 Point it at an unreachable database, or revoke/omit the function `EXECUTE`, →
 exit `5`. Case-different email resolves to the same user. Output contains only
 the documented status/canonical email/role key on success, no token or secret,
 and no raw SQL or connection detail on failure. Assert the CLI login cannot
-issue `SELECT ... FROM public.users FOR KEY SHARE`, `SELECT ... FROM
-public.platform_roles FOR KEY SHARE`, or an `INSERT` on `public.user_platform_roles`
+issue `SELECT ... FROM public.users FOR SHARE`, `SELECT ... FROM
+public.platform_roles FOR UPDATE`, or an `INSERT` on `public.user_platform_roles`
 directly (`42501`); the same ordered locks and insert succeed only through
 `public.grant_bootstrap_super_admin(text)`. Assert the function is `SECURITY DEFINER`, owned by a `NOLOGIN` definer with no
 final schema `CREATE` or role membership of any kind (including no surviving
