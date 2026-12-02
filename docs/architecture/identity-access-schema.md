@@ -8536,7 +8536,8 @@ They reuse the concurrency evidence rules in this section (independent sessions,
 
 ##### S20-A — PostgreSQL role membership and effective privileges
 
-**S20-A1 — Direct definer membership (both directions).** `buildora_bootstrap_definer` must have no row in `pg_auth_members` as granted role or member.
+**S20-A1 — Direct definer membership (both directions).** `buildora_bootstrap_definer`
+must have no row in `pg_auth_members` as granted role or member.
 
 ```sql
 SELECT m.roleid, m.member, m.grantor, m.admin_option,
@@ -8547,67 +8548,148 @@ WHERE (SELECT oid FROM pg_roles WHERE rolname = 'buildora_bootstrap_definer')
 -- expected: 0 rows
 ```
 
-**S20-A2 — Transitive INHERIT/SET paths.** Traverse from the protected role to its members (roleid → member), crossing only `inherit_option` or `set_option` edges.
+**S20-A2 — Transitive INHERIT and SET paths (separate proofs).** Direction is
+protected role → members (`roleid → member`). A mixed INHERIT/SET path is not
+proof of either capability; the two capabilities are tested independently.
+
+INHERIT traversal (every edge, including the anchor edge, must have
+`inherit_option = true`):
 
 ```sql
-WITH RECURSIVE paths AS (
-  SELECT m.roleid AS target_role,
-         m.member AS current_member,
-         ARRAY[m.roleid, m.member] AS path,
-         m.inherit_option,
-         m.set_option
-  FROM pg_auth_members AS m
-  JOIN pg_roles AS t ON t.oid = m.roleid
-  WHERE t.rolname IN ('buildora_bootstrap', 'buildora_bootstrap_definer')
-  UNION ALL
-  SELECT p.target_role,
-         m.member,
-         p.path || m.member,
-         m.inherit_option,
-         m.set_option
-  FROM paths AS p
-  JOIN pg_auth_members AS m ON m.roleid = p.current_member
-  WHERE NOT m.member = ANY(p.path)
-    AND (m.inherit_option OR m.set_option)
-)
-SELECT tr.rolname AS target,
-       mr.rolname AS reachable_member
-FROM paths AS p
-JOIN pg_roles AS tr ON tr.oid = p.target_role
-JOIN pg_roles AS mr ON mr.oid = p.current_member
-WHERE p.inherit_option OR p.set_option;
--- expected: no untrusted role reaches either protected role
-```
-
-**S20-A3 — ADMIN OPTION paths.** Cross only `admin_option` edges; an ADMIN holder can grant itself a usable membership even when `INHERIT` and `SET` are false.
-
-```sql
-WITH RECURSIVE admin_paths AS (
+WITH RECURSIVE inherit_paths AS (
   SELECT m.roleid AS target_role,
          m.member AS current_member,
          ARRAY[m.roleid, m.member] AS path
   FROM pg_auth_members AS m
   JOIN pg_roles AS t ON t.oid = m.roleid
   WHERE t.rolname IN ('buildora_bootstrap', 'buildora_bootstrap_definer')
-    AND m.admin_option
+    AND m.inherit_option
   UNION ALL
   SELECT p.target_role,
          m.member,
          p.path || m.member
-  FROM admin_paths AS p
+  FROM inherit_paths AS p
   JOIN pg_auth_members AS m ON m.roleid = p.current_member
-  WHERE m.admin_option
+  WHERE m.inherit_option
     AND NOT m.member = ANY(p.path)
 )
 SELECT tr.rolname AS target,
-       mr.rolname AS admin_holder
-FROM admin_paths AS p
+       mr.rolname AS reachable_member
+FROM inherit_paths AS p
 JOIN pg_roles AS tr ON tr.oid = p.target_role
 JOIN pg_roles AS mr ON mr.oid = p.current_member;
--- expected: no untrusted role
+-- expected: no untrusted role reaches either protected role
 ```
 
-**S20-A4 — `pg_has_role` capability matrix.** Supplementary only; `pg_has_role` does not distinguish direct from inherited membership and short-circuits for superusers.
+SET traversal (every edge, including the anchor edge, must have `set_option = true`):
+
+```sql
+WITH RECURSIVE set_paths AS (
+  SELECT m.roleid AS target_role,
+         m.member AS current_member,
+         ARRAY[m.roleid, m.member] AS path
+  FROM pg_auth_members AS m
+  JOIN pg_roles AS t ON t.oid = m.roleid
+  WHERE t.rolname IN ('buildora_bootstrap', 'buildora_bootstrap_definer')
+    AND m.set_option
+  UNION ALL
+  SELECT p.target_role,
+         m.member,
+         p.path || m.member
+  FROM set_paths AS p
+  JOIN pg_auth_members AS m ON m.roleid = p.current_member
+  WHERE m.set_option
+    AND NOT m.member = ANY(p.path)
+)
+SELECT tr.rolname AS target,
+       mr.rolname AS reachable_member
+FROM set_paths AS p
+JOIN pg_roles AS tr ON tr.oid = p.target_role
+JOIN pg_roles AS mr ON mr.oid = p.current_member;
+-- expected: no untrusted role reaches either protected role
+```
+
+Trusted roles (allowed in any result): `buildora_migrator` where it is the
+documented schema owner, the reviewed `<dba_admin>` / provider administrative
+identity, and any principal whose DDL responsibility is explicitly documented
+and reviewed. Untrusted roles include `buildora_app`, `buildora_pruner`,
+`buildora_bootstrap`, `buildora_bootstrap_definer`, `buildora_observer`, and all
+unrelated roles. `pg_has_role(..., 'USAGE'/'SET'/'MEMBER WITH ADMIN OPTION')`
+is used only as a supplementary check (S20-A4), never as the sole proof.
+
+**S20-A3 — ADMIN OPTION isolated adversarial test.** This test proves that
+ADMIN OPTION is an escalation capability distinct from INHERIT/SET, and that a
+mixed path is not ordinary access. Use isolated test roles `a`, `b`, `c`, and
+protected role `t`:
+
+```sql
+-- Setup (isolated test database; run as a superuser/provisioning identity).
+CREATE ROLE t NOLOGIN;
+CREATE ROLE a LOGIN;
+CREATE ROLE b LOGIN;
+CREATE ROLE c LOGIN;
+
+-- 1. A receives membership in T with ADMIN TRUE, INHERIT FALSE, SET FALSE.
+GRANT t TO a WITH ADMIN TRUE, INHERIT FALSE, SET FALSE;
+
+-- 2. A grants the same membership/options to B.
+SET ROLE a;
+GRANT t TO b WITH ADMIN TRUE, INHERIT FALSE, SET FALSE;
+RESET ROLE;
+
+-- 3. B grants the same membership/options to C.
+SET ROLE b;
+GRANT t TO c WITH ADMIN TRUE, INHERIT FALSE, SET FALSE;
+RESET ROLE;
+```
+
+Capability assertions (run as a reviewed non-superuser identity where possible):
+
+```sql
+-- C's ADMIN capability is separate from INHERIT/SET:
+SELECT pg_has_role('c', 't', 'MEMBER WITH ADMIN OPTION') AS c_admin,  -- true
+       pg_has_role('c', 't', 'USAGE')                      AS c_usage,   -- false
+       pg_has_role('c', 't', 'SET')                        AS c_set;     -- false
+
+-- A holds ordinary inherited access (INHERIT TRUE edge A <- T):
+SELECT pg_has_role('a', 't', 'USAGE') AS a_usage;  -- true
+
+-- Escalation closure (ADMIN-only edges) must reject b and c:
+WITH RECURSIVE escalation AS (
+  SELECT t.oid AS target_role, t.oid AS role_oid, ARRAY[t.oid] AS path,
+         false AS escalates, true AS usable
+  FROM pg_roles AS t
+  WHERE t.rolname = 't'
+  UNION ALL
+  SELECT e.target_role, m.member, e.path || m.member,
+         e.escalates OR m.admin_option,
+         e.usable AND (m.inherit_option OR m.set_option OR m.admin_option)
+  FROM escalation AS e
+  JOIN pg_auth_members AS m ON m.roleid = e.role_oid
+  WHERE NOT m.member = ANY(e.path)
+    AND e.usable
+    AND (m.inherit_option OR m.set_option OR m.admin_option)
+)
+SELECT r.rolname
+FROM escalation AS e
+JOIN pg_roles AS r ON r.oid = e.role_oid
+WHERE e.role_oid <> e.target_role
+  AND e.usable
+  AND e.escalates;
+-- expected: roles a? no — a is reachable via an INHERIT edge and is ordinary
+-- access; b and c must appear as escalation-capable and be rejected.
+```
+
+Verification that the protected role cannot be reached through an unintended
+usable membership path: run the separate INHERIT and SET traversals from
+S20-A2 with anchors `t`; expected 0 rows for untrusted roles. ADMIN OPTION
+itself does not grant ordinary object privileges; it only permits the holder to
+grant itself INHERIT/SET-capable membership, after which ordinary access follows.
+
+**S20-A4 — `pg_has_role` capability matrix (supplementary only).** `pg_has_role`
+does not distinguish direct from inherited membership and short-circuits for
+superusers. Separate superuser results from ordinary role results; do not let
+superuser short-circuit behavior invalidate ordinary-role assertions.
 
 ```sql
 SELECT r.rolname,
@@ -8630,6 +8712,7 @@ WHERE r.rolname NOT IN ('buildora_bootstrap', 'buildora_bootstrap_definer')
     OR pg_has_role(r.oid, d.oid, 'MEMBER WITH ADMIN OPTION')
   );
 -- expected: 0 rows; run as a reviewed non-superuser identity
+-- (superuser callers may see true due to short-circuit; record separately)
 ```
 
 **S20-A5 — Role attributes.**
@@ -8644,7 +8727,8 @@ WHERE rolname IN ('buildora_bootstrap', 'buildora_bootstrap_definer',
 -- expected: definer rolcanlogin=false; no protected role is superuser/createrole/createdb/bypassrls
 ```
 
-**S20-A6 — CREATEROLE automatic membership.** Covered by S20-A1; additionally inspect grantor. Expected 0 rows.
+**S20-A6 — CREATEROLE automatic membership.** Covered by S20-A1; additionally
+inspect grantor. Expected 0 rows.
 
 **S20-A7 — Effective function EXECUTE (all roles).**
 
@@ -8654,17 +8738,26 @@ SELECT r.rolname,
          'public.grant_bootstrap_super_admin(text)'::regprocedure, 'EXECUTE') AS can_execute
 FROM pg_roles AS r
 ORDER BY r.rolname;
--- expected: true only for owner and buildora_bootstrap
+-- expected: true only for owner and buildora_bootstrap;
+-- superusers may report true due to superuser bypass (record as exception, not a pass)
 ```
 
-**S20-A8 — Effective schema CREATE (all roles).**
+**S20-A8 — Effective schema CREATE (all roles).** Trusted DDL principals are the
+concrete allowlist from §18.5/§18.6: the schema owner / `buildora_migrator`
+where applicable, the reviewed `<dba_admin>` or provider-managed administrative
+identity where it legitimately requires schema DDL, and any other principal only
+if its DDL responsibility is explicitly documented and reviewed. All other roles
+must be false.
 
 ```sql
 SELECT r.oid, r.rolname,
        has_schema_privilege(r.oid, 'public', 'CREATE') AS can_create_in_public
 FROM pg_roles AS r
 ORDER BY r.rolname;
--- expected: only documented trusted DDL principals true
+-- expected: true only for the concrete trusted DDL principals above;
+-- false for buildora_app, buildora_pruner, buildora_bootstrap,
+-- buildora_bootstrap_definer, buildora_observer, and unrelated roles
+-- (superuser bypass recorded separately)
 ```
 
 **Class:** S20-A1–A6 ISOLATED; S20-A7–A8 ISOLATED + TARGET/PROVIDER.
@@ -8679,17 +8772,20 @@ rest; use separate transactions (or savepoint rollback).
 | ID | Table | Operation | SQL (as `buildora_bootstrap`) | Expected |
 |---|---|---|---|---|
 | S20-B1 | users | SELECT | `BEGIN; SELECT id FROM public.users LIMIT 1; ROLLBACK;` | `42501` |
-| S20-B2 | users | INSERT | `BEGIN; INSERT INTO public.users (id,email,status) VALUES (gen_random_uuid(),'x@x.com','ACTIVE'); ROLLBACK;` | `42501` |
+| S20-B2 | users | INSERT | `BEGIN; INSERT INTO public.users (id, email) VALUES (gen_random_uuid(), 'x@x.com'); ROLLBACK;` | `42501` |
 | S20-B3 | users | UPDATE | `BEGIN; UPDATE public.users SET updated_at = now(); ROLLBACK;` | `42501` |
 | S20-B4 | users | DELETE | `BEGIN; DELETE FROM public.users; ROLLBACK;` | `42501` |
 | S20-B5 | platform_roles | SELECT | `BEGIN; SELECT id FROM public.platform_roles LIMIT 1; ROLLBACK;` | `42501` |
-| S20-B6 | platform_roles | INSERT | `BEGIN; INSERT INTO public.platform_roles (id,key) VALUES (gen_random_uuid(),'X'); ROLLBACK;` | `42501` |
+| S20-B6 | platform_roles | INSERT | `BEGIN; INSERT INTO public.platform_roles (id, key) VALUES (gen_random_uuid(), 'X'); ROLLBACK;` | `42501` |
 | S20-B7 | platform_roles | UPDATE | `BEGIN; UPDATE public.platform_roles SET updated_at = now(); ROLLBACK;` | `42501` |
 | S20-B8 | platform_roles | DELETE | `BEGIN; DELETE FROM public.platform_roles; ROLLBACK;` | `42501` |
 | S20-B9 | user_platform_roles | SELECT | `BEGIN; SELECT user_id FROM public.user_platform_roles LIMIT 1; ROLLBACK;` | `42501` |
-| S20-B10 | user_platform_roles | INSERT | `BEGIN; INSERT INTO public.user_platform_roles (user_id,platform_role_id) VALUES (gen_random_uuid(),gen_random_uuid()); ROLLBACK;` | `42501` |
+| S20-B10 | user_platform_roles | INSERT | `BEGIN; INSERT INTO public.user_platform_roles (user_id, platform_role_id) VALUES (gen_random_uuid(), gen_random_uuid()); ROLLBACK;` | `42501` |
 | S20-B11 | user_platform_roles | UPDATE | `BEGIN; UPDATE public.user_platform_roles SET user_id = user_id; ROLLBACK;` | `42501` |
 | S20-B12 | user_platform_roles | DELETE | `BEGIN; DELETE FROM public.user_platform_roles; ROLLBACK;` | `42501` |
+
+B2 omits the `status` column so the INSERT denial does not depend on
+`public.user_status` USAGE; the privilege check is the property under test.
 
 **S20-B13 — Effective privilege inspection** (distinct from execution denial).
 
@@ -8718,15 +8814,51 @@ Approved set:
 - `platform_roles`: SELECT (`id`, `key`), UPDATE (`updated_at`)
 - `user_platform_roles`: SELECT (`user_id`, `platform_role_id`), INSERT (`user_id`, `platform_role_id`)
 
-**S20-C1 — Exact tuple equality.**
+**S20-C1 — Exact tuple equality (catalog/ACL based, not information_schema).**
+`information_schema.role_column_grants` and `role_table_grants` visibility depends
+on the current user's enabled roles; assertions about another role must use the
+catalogs and ACL expansion.
 
 ```sql
-WITH actual AS (
+WITH target AS (
+  SELECT r.oid AS role_oid
+  FROM pg_roles AS r
+  WHERE r.rolname = 'buildora_bootstrap_definer'
+),
+table_acl AS (
+  -- table-level ACL entries on the protected tables (relacl)
+  SELECT n.nspname AS table_schema,
+         c.relname AS table_name,
+         a.grantee,
+         a.privilege_type,
+         a.is_grantable
+  FROM pg_class AS c
+  JOIN pg_namespace AS n ON n.oid = c.relnamespace
+  CROSS JOIN LATERAL aclexplode(COALESCE(c.relacl, acldefault('r', c.relowner))) AS a
+  WHERE n.nspname = 'public'
+    AND c.relname IN ('users', 'platform_roles', 'user_platform_roles')
+    AND a.grantee = (SELECT role_oid FROM target)
+),
+column_acl AS (
+  -- column-level ACL entries (attacl)
+  SELECT n.nspname AS table_schema,
+         c.relname AS table_name,
+         a.attname AS column_name,
+         acl.privilege_type,
+         acl.is_grantable
+  FROM pg_class AS c
+  JOIN pg_namespace AS n ON n.oid = c.relnamespace
+  JOIN pg_attribute AS a ON a.attrelid = c.oid
+  CROSS JOIN LATERAL aclexplode(COALESCE(a.attacl, acldefault('c', c.relowner))) AS acl
+  WHERE n.nspname = 'public'
+    AND c.relname IN ('users', 'platform_roles', 'user_platform_roles')
+    AND a.attnum > 0
+    AND NOT a.attisdropped
+    AND acl.grantee = (SELECT role_oid FROM target)
+),
+actual AS (
   SELECT table_name, column_name, privilege_type, is_grantable
-  FROM information_schema.role_column_grants
-  WHERE grantee = 'buildora_bootstrap_definer'
-    AND table_schema = 'public'
-    AND table_name IN ('users', 'platform_roles', 'user_platform_roles')
+  FROM column_acl
 ),
 expected(table_name, column_name, privilege_type) AS (
   VALUES
@@ -8762,26 +8894,25 @@ unexpected AS (
 ),
 grant_options AS (
   SELECT * FROM actual WHERE is_grantable = 'YES'
+),
+unexpected_table_level AS (
+  SELECT table_name, privilege_type
+  FROM table_acl
 )
 SELECT 'missing' AS issue, table_name, column_name, privilege_type FROM missing
 UNION ALL
 SELECT 'unexpected', table_name, column_name, privilege_type FROM unexpected
 UNION ALL
-SELECT 'grant_option', table_name, column_name, privilege_type FROM grant_options;
+SELECT 'grant_option', table_name, column_name, privilege_type FROM grant_options
+UNION ALL
+SELECT 'table_level_grant', table_name, NULL::name, privilege_type FROM unexpected_table_level;
 -- expected: 0 rows
 ```
 
-**S20-C2 — No unexpected table-level grants.**
+Owner privileges are not counted as explicit grants to the target role (filter by
+`grantee = target role oid`). Table-level grants are inspected separately in C2.
 
-```sql
-SELECT table_name, privilege_type
-FROM information_schema.role_table_grants
-WHERE grantee = 'buildora_bootstrap_definer'
-  AND table_schema = 'public';
--- expected: 0 rows
-```
-
-**S20-C3 — No PUBLIC grants on protected tables.**
+**S20-C2 — No unexpected table-level grants (catalog/ACL based).**
 
 ```sql
 SELECT c.relname AS table_name, a.privilege_type
@@ -8790,11 +8921,39 @@ JOIN pg_namespace AS n ON n.oid = c.relnamespace
 CROSS JOIN LATERAL aclexplode(COALESCE(c.relacl, acldefault('r', c.relowner))) AS a
 WHERE n.nspname = 'public'
   AND c.relname IN ('users', 'platform_roles', 'user_platform_roles')
-  AND a.grantee = 0;
+  AND a.grantee = (SELECT oid FROM pg_roles WHERE rolname = 'buildora_bootstrap_definer');
 -- expected: 0 rows
 ```
 
-**S20-C4 — No grants through memberships.** The definer must have no members (S20-A1); additionally, no member path may reach it (S20-A2/S20-A3).
+**S20-C3 — No PUBLIC grants on protected tables (table-level and column-level).**
+
+```sql
+-- table-level PUBLIC ACL entries
+SELECT c.relname AS table_name, a.privilege_type, 'table' AS acl_level
+FROM pg_class AS c
+JOIN pg_namespace AS n ON n.oid = c.relnamespace
+CROSS JOIN LATERAL aclexplode(COALESCE(c.relacl, acldefault('r', c.relowner))) AS a
+WHERE n.nspname = 'public'
+  AND c.relname IN ('users', 'platform_roles', 'user_platform_roles')
+  AND a.grantee = 0
+UNION ALL
+-- column-level PUBLIC ACL entries
+SELECT c.relname AS table_name, acl.privilege_type, 'column' AS acl_level
+FROM pg_class AS c
+JOIN pg_namespace AS n ON n.oid = c.relnamespace
+JOIN pg_attribute AS a ON a.attrelid = c.oid
+CROSS JOIN LATERAL aclexplode(COALESCE(a.attacl, acldefault('c', c.relowner))) AS acl
+WHERE n.nspname = 'public'
+  AND c.relname IN ('users', 'platform_roles', 'user_platform_roles')
+  AND a.attnum > 0
+  AND NOT a.attisdropped
+  AND acl.grantee = 0;
+-- expected: 0 rows
+```
+
+**S20-C4 — No grants through memberships.** The definer must have no members
+(S20-A1); additionally, no member path may reach it (S20-A2/S20-A3). Effective
+privilege inspection (C5) is separate from direct grants (C1/C2).
 
 **S20-C5 — Effective privilege inspection.**
 
@@ -8840,7 +8999,8 @@ WHERE p.oid = 'public.grant_bootstrap_super_admin(text)'::regprocedure;
 ```sql
 SELECT EXISTS (
   SELECT 1
-  FROM aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) AS a
+  FROM pg_proc AS p
+  CROSS JOIN LATERAL aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) AS a
   WHERE p.oid = 'public.grant_bootstrap_super_admin(text)'::regprocedure
     AND a.privilege_type = 'EXECUTE'
     AND a.grantee = 0
@@ -8848,10 +9008,11 @@ SELECT EXISTS (
 -- expected: false
 ```
 
-**S20-D3 — Direct non-owner EXECUTE grantees.**
+**S20-D3 — Direct non-owner EXECUTE grantees (DISTINCT to avoid duplicate
+grantee names from multiple grantors).**
 
 ```sql
-SELECT COALESCE(array_agg(pg_get_userbyid(a.grantee)
+SELECT COALESCE(array_agg(DISTINCT pg_get_userbyid(a.grantee)
                           ORDER BY pg_get_userbyid(a.grantee)), ARRAY[]::text[]) AS grantees
 FROM pg_proc AS p
 CROSS JOIN LATERAL aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) AS a
@@ -8862,7 +9023,7 @@ WHERE p.oid = 'public.grant_bootstrap_super_admin(text)'::regprocedure
 -- expected: {buildora_bootstrap}
 ```
 
-**S20-D4 — Grant option.**
+**S20-D4 — Grant option (non-owner grantees).**
 
 ```sql
 SELECT EXISTS (
@@ -8889,6 +9050,10 @@ SELECT has_function_privilege('buildora_bootstrap',
 **Class:** ISOLATED + TARGET.
 
 ##### S20-E — Enum type `USAGE` (`public.user_status`)
+
+Unresolved until live ACL inspection. Distinguish direct USAGE ACL, PUBLIC USAGE,
+membership-derived USAGE, effective USAGE, and default ACL implications. A
+default ACL does not retroactively change an existing enum's ACL.
 
 **S20-E1 — Effective USAGE and direct ACL.**
 
@@ -8928,9 +9093,10 @@ WHERE n.nspname = 'public'
 
 **S20-E3 — Missing vs alternate path.** If `has_type_privilege` is false but a
 membership path exists to a role with USAGE, report an unexpected alternate
-path, not a safe state. If false with no path, the privilege is genuinely missing
-and definer execution will fail at runtime with `42501` when the enum is used.
-Check both direct ACL (S20-E1) and transitive membership (S20-A2/S20-A3).
+path, not a safe state. If false with no path, the privilege is genuinely
+missing and definer execution will fail at runtime with `42501` when the enum
+is used. Check both direct ACL (S20-E1) and transitive membership
+(S20-A2/S20-A3).
 
 **Class:** ISOLATED for structure; **TARGET** required to approve final ACL state.
 **Unresolved until live check.**
@@ -8956,9 +9122,10 @@ output against SQL `translate(email, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ',
 | Raw Unicode domain | rejected | ASCII CHECK fails |
 
 **S20-F3 — Collision cases.** Register `User@Example.com`, then attempt
-`user@example.com`: second must fail unique constraint (`23505`) or resolve to the
-same identity. Login with `USER@EXAMPLE.COM` must resolve to the stored canonical
-user.
+`user@example.com`: second must fail unique constraint (`23505`) or resolve to
+the same identity. Login with `USER@EXAMPLE.COM` must resolve to the stored
+canonical user. Do not assume an exact SQLSTATE beyond the constraint path
+guaranteed by §4.2.
 
 **S20-F4 — Differential SQL.**
 
@@ -8980,42 +9147,32 @@ application's actual trim implementation and note this as implementation-defined
 
 ##### S20-G — Lock-order proof (bootstrap function)
 
-**S20-G1 — Multi-session procedure.** Prove the function acquires `users FOR SHARE`
-first, then `platform_roles FOR UPDATE`, then reaches `user_platform_roles`.
+**S20-G1 — Deterministic multi-session blocking test (no production
+instrumentation, no unspecified barrier).** Prove the function acquires
+`users FOR SHARE` first, then `platform_roles FOR UPDATE`, then reaches
+`user_platform_roles`. Setup: isolated DB with an eligible `ACTIVE`,
+email-verified user and seeded `SUPER_ADMIN` role. Observer connection as
+`buildora_observer`.
 
-Setup: isolated DB with an eligible `ACTIVE`, email-verified user and seeded
-`SUPER_ADMIN` role.
+1. Session C: `BEGIN; SELECT id FROM public.platform_roles WHERE key = 'SUPER_ADMIN' FOR UPDATE;` (hold).
+2. Session A: `BEGIN; SELECT id FROM public.users WHERE id = $userId FOR UPDATE;` (hold).
+3. Session B (as `buildora_bootstrap`): `BEGIN; SELECT * FROM public.grant_bootstrap_super_admin($canonicalEmail);` (blocks on A).
+4. Observer: `SELECT pg_blocking_pids($bPid);` must contain A's PID;
+   `pg_stat_activity` shows B with `wait_event_type = 'Lock'` on the users
+   statement.
+5. `ROLLBACK` Session A.
+6. B acquires `users FOR SHARE` and proceeds to the role lock, where it blocks
+   on C.
+7. Observer: `pg_blocking_pids($bPid)` contains C's PID; wait query is the
+   platform_roles statement (not the users statement).
+8. `ROLLBACK` Session C.
+9. B completes the insert and commits.
 
-Phase 1 — user lock dependency:
-1. Session A: `BEGIN; SELECT id FROM public.users WHERE id = $userId FOR UPDATE;`
-   (hold).
-2. Session B (as `buildora_bootstrap`): `BEGIN; SELECT * FROM
-   public.grant_bootstrap_super_admin($canonicalEmail);` (should block).
-3. Observer: `SELECT pg_blocking_pids($bPid);` must contain A's PID;
-   `pg_stat_activity` shows B with `wait_event_type = 'Lock'`.
-4. `ROLLBACK` Session A.
-5. B proceeds and holds `users FOR SHARE`; harness parks B before the role lock
-   via an in-process barrier (no DB lock, no SQL change).
-
-Phase 2 — role lock dependency:
-1. While B is parked, Session C: `BEGIN; SELECT id FROM public.platform_roles
-   WHERE key = 'SUPER_ADMIN' FOR UPDATE;` (hold).
-2. Release B's barrier; B proceeds to the role lock.
-3. Observer: `pg_blocking_pids($bPid)` contains C's PID; wait query is the
-   platform_roles statement.
-4. `ROLLBACK` Session C.
-5. B completes the insert and commits.
-
-Authoritative evidence is the blocking relationship from `pg_blocking_pids` and
-`pg_stat_activity`, plus the function's SQL source order. `pg_locks` alone does
-not prove row lock ownership or acquisition order.
-
-Test-only instrumentation without weakening security: use a byte-identical copy
-of the function in a separate test schema with only an added notice or an
-in-process barrier hook that does not alter SQL, lock modes, or isolation.
-Alternatively, enable `log_statement = 'all'` in the isolated test instance and
-correlate timestamps. Never modify the production function or add production code
-paths for testability.
+Correlate the blocking relationships with the function's SQL source order
+(users SELECT ... FOR SHARE before platform_roles SELECT ... FOR UPDATE). `pg_locks`
+alone is not proof of row-lock ownership or acquisition order. This procedure
+proves the intended sequence under PostgreSQL 16+ and READ COMMITTED without
+modifying the production function or adding production code paths.
 
 **Class:** ISOLATED (multi-session).
 
@@ -9034,22 +9191,28 @@ paths for testability.
 - Cleanup: remove both grants.
 
 **S20-H3 — Concurrent user status change during eligibility evaluation.**
-- Session A: bootstrap grant starts; holds `users FOR SHARE`.
-- Session B: status write on the same user (deactivation/suspension path).
-- Expected: if grant commits first, status change commits afterward and the grant
-  remains; if status change commits first, grant returns `user_not_found` and no
-  grant row is created. No `40P01`.
-- Cleanup: restore status and remove grant.
+Two independent orderings:
+1. Bootstrap obtains the user lock first (`FOR SHARE`): bootstrap commits first;
+   the status write commits afterward and the grant remains.
+2. Status/verification update obtains its conflicting lock first (`FOR UPDATE` or
+   `FOR NO KEY UPDATE`): bootstrap waits, then evaluates the committed state and
+   returns `user_not_found`; no grant row is created.
+Expected: no `40P01`, no partial state. The `FOR SHARE` user lock conflicts with
+the status writer's `FOR NO KEY UPDATE`/`FOR UPDATE`, so the two serialize on
+the user row.
 
 **S20-H4 — Concurrent `email_verified_at` change.**
-- Same structure as S20-H3 with `email_verified_at = NULL`.
-- Expected: grant returns `user_not_found` if verification is removed first;
-  otherwise granted. No partial state.
+Same two orderings as S20-H3 with `email_verified_at = NULL`:
+1. Bootstrap obtains the user lock first: granted.
+2. Verification removal commits first: bootstrap returns `user_not_found`; no
+   partial state.
 
 **S20-H5 — Failure and rollback after locks acquired.**
-- Inject a failure after both locks are held.
-- Expected: transaction rolls back; no `user_platform_roles` row; user/role state
-  unchanged; locks released.
+Deterministic rollback test without production instrumentation: call the function
+within an outer test transaction and roll back the outer transaction after a
+successful function result. Verify that the grant row is absent afterward and
+locks are released. Valid because the function participates in the caller's
+transaction and issues no independent commit.
 
 **S20-H6 — Idempotency repeat.** Run the CLI twice; first `granted` (exit 0),
 second `already granted` (exit 0); exactly one row.
@@ -9057,18 +9220,23 @@ second `already granted` (exit 0); exactly one row.
 **S20-H7 — Ineligible targets.** Suspended, unverified, or nonexistent user
 returns `user_not_found` (exit 3); no grant.
 
-**S20-H8 — Platform role missing.** Non-`SUPER_ADMIN` key or missing seeded
-role returns `platform_role_not_found` (exit 4).
+**S20-H8 — Missing seeded `SUPER_ADMIN` role.** If the seeded `SUPER_ADMIN`
+row is absent, the function returns `platform_role_not_found` (exit 4). A
+non-`SUPER_ADMIN` key is a CLI argument-validation case (exit 4) and is not a
+function result; it is not tested here.
 
 **Class:** S20-H1–H5 ISOLATED (multi-session); S20-H6–H8 ISOLATED (single-session).
 
 ##### S20 provider-specific and target-only checks
 
 - Map provider-managed roles to documented responsibilities; record mapping.
-- Verify atomic revocation of the PostgreSQL 16 automatic `CREATEROLE` membership.
+- Verify atomic revocation of the PostgreSQL 16 automatic `CREATEROLE`
+  membership.
 - Verify `pg_read_all_stats` availability for the observer.
 - Verify a reviewed non-superuser provisioning identity can run ACL assertions.
 - Verify `public.user_status` USAGE ACL in the target (S20-E1–S20-E3).
+- Verify the concrete trusted DDL principal allowlist (S20-A8, S20-D/S20-C
+  effective checks) on the target.
 
 ##### S20 prioritized execution order
 
@@ -9078,7 +9246,7 @@ role returns `platform_role_not_found` (exit 4).
 4. Email parity (S20-F1–S20-F5) on isolated with an alternate locale.
 5. Lock-order proof (S20-G1) on isolated.
 6. Concurrency (S20-H1–S20-H5) on isolated.
-7. Idempotency/ineligible (S20-H6–S20-H8).
+7. Idempotency/ineligible (S20-H6–H8).
 8. Provider-specific checks.
 9. Target-database final approval checks.
 10. Record unresolved items before implementation authorization.
@@ -9092,8 +9260,8 @@ role returns `platform_role_not_found` (exit 4).
 3. Exact Unicode whitespace set for application trim — not enumerated;
    implementation-defined.
 4. Availability of a reviewed non-superuser provisioning identity in target.
-5. Whether the harness can implement the in-process barrier for S20-G1 without
-   changing production semantics.
+5. Trusted DDL principal allowlist population for the target provider
+   (superuser bypass handling).
 
 These are specifications, not executed tests, and do not authorize
 implementation.
