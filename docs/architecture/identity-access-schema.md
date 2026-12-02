@@ -8574,11 +8574,13 @@ WITH RECURSIVE inherit_paths AS (
     AND NOT m.member = ANY(p.path)
 )
 SELECT tr.rolname AS target,
-       mr.rolname AS reachable_member
+       mr.rolname AS reachable_member,
+       (mr.rolname = ANY (ARRAY[]::name[])) AS is_trusted
 FROM inherit_paths AS p
 JOIN pg_roles AS tr ON tr.oid = p.target_role
 JOIN pg_roles AS mr ON mr.oid = p.current_member;
--- expected: no untrusted role reaches either protected role
+-- expected: every row must have is_trusted = true; any row with
+-- is_trusted = false is an untrusted reachable member (asserted below)
 ```
 
 SET traversal (every edge, including the anchor edge, must have `set_option = true`):
@@ -8602,25 +8604,98 @@ WITH RECURSIVE set_paths AS (
     AND NOT m.member = ANY(p.path)
 )
 SELECT tr.rolname AS target,
-       mr.rolname AS reachable_member
+       mr.rolname AS reachable_member,
+       (mr.rolname = ANY (ARRAY[]::name[])) AS is_trusted
 FROM set_paths AS p
 JOIN pg_roles AS tr ON tr.oid = p.target_role
 JOIN pg_roles AS mr ON mr.oid = p.current_member;
--- expected: no untrusted role reaches either protected role
+-- expected: every row must have is_trusted = true; any row with
+-- is_trusted = false is an untrusted reachable member (asserted below)
 ```
 
-Trusted roles (allowed in any result): `buildora_migrator` where it is the
-documented schema owner, the reviewed `<dba_admin>` / provider administrative
-identity, and any principal whose DDL responsibility is explicitly documented
-and reviewed. Untrusted roles include `buildora_app`, `buildora_pruner`,
-`buildora_bootstrap`, `buildora_bootstrap_definer`, `buildora_observer`, and all
-unrelated roles. `pg_has_role(..., 'USAGE'/'SET'/'MEMBER WITH ADMIN OPTION')`
-is used only as a supplementary check (S20-A4), never as the sole proof.
+Trusted membership set for S20-A2 (explicit and exhaustive): none. No role in
+§18.5 is documented as a permitted member of `buildora_bootstrap` or
+`buildora_bootstrap_definer` (S20-A1 forbids any membership row), so the trusted
+set is the empty set and `is_trusted` above is always false for any reachable
+member. The trusted DDL principals from §18.5/§18.6 (`buildora_migrator`, and
+the unresolved `<dba_admin>` / provider-managed administrative identity) are NOT
+membership-trusted for these protected roles; they are governed by S20-A8 and are
+not exceptions here. If a future reviewed change documents a permitted member,
+it must be added to the trusted array above with explicit justification; until
+then the array stays empty.
+
+Untrusted roles (explicit base set plus all others): `buildora_app`,
+`buildora_pruner`, `buildora_bootstrap`, `buildora_bootstrap_definer`,
+`buildora_observer`, and every other role, including unrelated and
+provider-managed roles. Superuser callers are recorded separately and do not
+invalidate ordinary membership assertions.
+
+Final assertion (INHERIT): untrusted reachable members must be 0 rows:
+
+```sql
+WITH RECURSIVE inherit_paths AS (
+  SELECT m.roleid AS target_role,
+         m.member AS current_member,
+         ARRAY[m.roleid, m.member] AS path
+  FROM pg_auth_members AS m
+  JOIN pg_roles AS t ON t.oid = m.roleid
+  WHERE t.rolname IN ('buildora_bootstrap', 'buildora_bootstrap_definer')
+    AND m.inherit_option
+  UNION ALL
+  SELECT p.target_role,
+         m.member,
+         p.path || m.member
+  FROM inherit_paths AS p
+  JOIN pg_auth_members AS m ON m.roleid = p.current_member
+  WHERE m.inherit_option
+    AND NOT m.member = ANY(p.path)
+)
+SELECT tr.rolname AS target,
+       mr.rolname AS reachable_member
+FROM inherit_paths AS p
+JOIN pg_roles AS tr ON tr.oid = p.target_role
+JOIN pg_roles AS mr ON mr.oid = p.current_member
+WHERE mr.rolname <> ALL (ARRAY[]::name[]);
+-- expected: 0 rows
+```
+
+Final assertion (SET): untrusted reachable members must be 0 rows:
+
+```sql
+WITH RECURSIVE set_paths AS (
+  SELECT m.roleid AS target_role,
+         m.member AS current_member,
+         ARRAY[m.roleid, m.member] AS path
+  FROM pg_auth_members AS m
+  JOIN pg_roles AS t ON t.oid = m.roleid
+  WHERE t.rolname IN ('buildora_bootstrap', 'buildora_bootstrap_definer')
+    AND m.set_option
+  UNION ALL
+  SELECT p.target_role,
+         m.member,
+         p.path || m.member
+  FROM set_paths AS p
+  JOIN pg_auth_members AS m ON m.roleid = p.current_member
+  WHERE m.set_option
+    AND NOT m.member = ANY(p.path)
+)
+SELECT tr.rolname AS target,
+       mr.rolname AS reachable_member
+FROM set_paths AS p
+JOIN pg_roles AS tr ON tr.oid = p.target_role
+JOIN pg_roles AS mr ON mr.oid = p.current_member
+WHERE mr.rolname <> ALL (ARRAY[]::name[]);
+-- expected: 0 rows
+```
+
+`pg_has_role(..., 'USAGE'/'SET'/'MEMBER WITH ADMIN OPTION')` is used only as a
+supplementary check (S20-A4), never as the sole proof.
 
 **S20-A3 — ADMIN OPTION isolated adversarial test.** This test proves that
-ADMIN OPTION is an escalation capability distinct from INHERIT/SET, and that a
-mixed path is not ordinary access. Use isolated test roles `a`, `b`, `c`, and
-protected role `t`:
+ADMIN OPTION is a distinct escalation capability from INHERIT and SET, that an
+ADMIN-only path is not ordinary access, and that an ADMIN holder can self-grant
+usable membership under PostgreSQL 16+. Use isolated test roles `a`, `b`, `c`,
+and protected role `t` (no production roles are involved):
 
 ```sql
 -- Setup (isolated test database; run as a superuser/provisioning identity).
@@ -8632,59 +8707,116 @@ CREATE ROLE c LOGIN;
 -- 1. A receives membership in T with ADMIN TRUE, INHERIT FALSE, SET FALSE.
 GRANT t TO a WITH ADMIN TRUE, INHERIT FALSE, SET FALSE;
 
--- 2. A grants the same membership/options to B.
+-- 2. A grants the same membership/options to B (ADMIN passed along).
 SET ROLE a;
 GRANT t TO b WITH ADMIN TRUE, INHERIT FALSE, SET FALSE;
 RESET ROLE;
 
--- 3. B grants the same membership/options to C.
+-- 3. B grants the same membership/options to C (ADMIN passed along).
 SET ROLE b;
 GRANT t TO c WITH ADMIN TRUE, INHERIT FALSE, SET FALSE;
 RESET ROLE;
 ```
 
-Capability assertions (run as a reviewed non-superuser identity where possible):
+Capability assertions (run as a reviewed non-superuser identity where possible;
+superuser callers short-circuit and are recorded separately). ADMIN, INHERIT,
+and SET remain distinct for every holder:
 
 ```sql
--- C's ADMIN capability is separate from INHERIT/SET:
+SELECT pg_has_role('a', 't', 'MEMBER WITH ADMIN OPTION') AS a_admin,  -- true
+       pg_has_role('a', 't', 'USAGE')                      AS a_usage,   -- false
+       pg_has_role('a', 't', 'SET')                        AS a_set;     -- false
+SELECT pg_has_role('b', 't', 'MEMBER WITH ADMIN OPTION') AS b_admin,  -- true
+       pg_has_role('b', 't', 'USAGE')                      AS b_usage,   -- false
+       pg_has_role('b', 't', 'SET')                        AS b_set;     -- false
 SELECT pg_has_role('c', 't', 'MEMBER WITH ADMIN OPTION') AS c_admin,  -- true
        pg_has_role('c', 't', 'USAGE')                      AS c_usage,   -- false
        pg_has_role('c', 't', 'SET')                        AS c_set;     -- false
-
--- A holds ordinary inherited access (INHERIT TRUE edge A <- T):
-SELECT pg_has_role('a', 't', 'USAGE') AS a_usage;  -- true
-
--- Escalation closure (ADMIN-only edges) must reject b and c:
-WITH RECURSIVE escalation AS (
-  SELECT t.oid AS target_role, t.oid AS role_oid, ARRAY[t.oid] AS path,
-         false AS escalates, true AS usable
-  FROM pg_roles AS t
-  WHERE t.rolname = 't'
-  UNION ALL
-  SELECT e.target_role, m.member, e.path || m.member,
-         e.escalates OR m.admin_option,
-         e.usable AND (m.inherit_option OR m.set_option OR m.admin_option)
-  FROM escalation AS e
-  JOIN pg_auth_members AS m ON m.roleid = e.role_oid
-  WHERE NOT m.member = ANY(e.path)
-    AND e.usable
-    AND (m.inherit_option OR m.set_option OR m.admin_option)
-)
-SELECT r.rolname
-FROM escalation AS e
-JOIN pg_roles AS r ON r.oid = e.role_oid
-WHERE e.role_oid <> e.target_role
-  AND e.usable
-  AND e.escalates;
--- expected: roles a? no — a is reachable via an INHERIT edge and is ordinary
--- access; b and c must appear as escalation-capable and be rejected.
 ```
+
+Catalog inspection of the membership edges (ADMIN/INHERIT/SET kept distinct;
+multiple grantor rows are possible):
+
+```sql
+SELECT (SELECT rolname FROM pg_roles WHERE oid = m.roleid) AS target_role,
+       (SELECT rolname FROM pg_roles WHERE oid = m.member)  AS member_role,
+       m.grantor, m.admin_option, m.inherit_option, m.set_option
+FROM pg_auth_members AS m
+WHERE m.roleid = (SELECT oid FROM pg_roles WHERE rolname = 't')
+ORDER BY member_role, m.grantor;
+-- expected: one row per (member, grantor); each with
+-- admin_option=true, inherit_option=false, set_option=false
+```
+
+Self-grant / escalation step (explicit). An ADMIN holder can grant itself usable
+(INHERIT/SET) membership on the granted role; this is the escalation that makes
+ADMIN OPTION dangerous. Run as role `a` (PostgreSQL 16+ permits this for an
+ADMIN holder):
+
+```sql
+SET ROLE a;
+GRANT t TO a WITH INHERIT TRUE, SET TRUE;
+RESET ROLE;
+```
+
+Verification after the self-grant (valid SQL + catalog inspection):
+
+```sql
+SELECT pg_has_role('a', 't', 'USAGE') AS a_usage_after,  -- true
+       pg_has_role('a', 't', 'SET')   AS a_set_after;     -- true
+
+SELECT count(*) AS a_membership_rows,
+       bool_or(admin_option)  AS any_admin,
+       bool_or(inherit_option) AS any_inherit,
+       bool_or(set_option)    AS any_set
+FROM pg_auth_members
+WHERE roleid = (SELECT oid FROM pg_roles WHERE rolname = 't')
+  AND member = (SELECT oid FROM pg_roles WHERE rolname = 'a');
+-- expected: any_admin=true, any_inherit=true, any_set=true
+-- (multiple grantor rows may exist; bool_or collapses them)
+```
+
+The same self-grant procedure applies to `b` and `c`: each ADMIN holder can
+perform the identical escalation on its own membership in `t`. Therefore `a`,
+`b`, and `c` are all escalation-capable and must not be treated as harmless.
+
+Security-policy rejection. In the escalation closure over
+`admin_option OR inherit_option OR set_option` edges, roles `a`, `b`, and `c`
+are all rejected because each can self-grant usable membership and reach `t`.
+They are rejected even though their initial edges have INHERIT FALSE and
+SET FALSE, because ADMIN OPTION alone is an escalation capability. Only roles
+explicitly listed in the trusted allowlist (S20-A8) may remain; `a`/`b`/`c`
+are not in it.
+
+In the protected-schema scenario (§18.6), the roles are named `A`/`B`/`C` with
+`A` holding `INHERIT TRUE` on `T` (ordinary inherited access, not escalation),
+`B` holding `ADMIN TRUE, INHERIT FALSE, SET FALSE` on `A`, and `C` holding
+`ADMIN TRUE, INHERIT FALSE, SET FALSE` on `B`. There `A` is ordinary access;
+`B` and `C` are escalation-capable and must be rejected. The isolated test
+above keeps ADMIN/INHERIT/SET distinct and does not conflate ADMIN with ordinary
+access; `A` is only harmless in that scenario because its edge is INHERIT TRUE
+with no ADMIN OPTION.
 
 Verification that the protected role cannot be reached through an unintended
 usable membership path: run the separate INHERIT and SET traversals from
 S20-A2 with anchors `t`; expected 0 rows for untrusted roles. ADMIN OPTION
 itself does not grant ordinary object privileges; it only permits the holder to
 grant itself INHERIT/SET-capable membership, after which ordinary access follows.
+
+Cleanup (isolated test database; memberships are removed automatically when the
+roles are dropped):
+
+```sql
+DROP ROLE c;
+DROP ROLE b;
+DROP ROLE a;
+DROP ROLE t;
+```
+
+Note: PostgreSQL 16+ supports capability-level `REVOKE { ADMIN | INHERIT | SET }
+OPTION FOR` for partial cleanup without dropping a role; if a provider does not
+expose it, drop the role instead. Record any such provider limitation as
+external evidence; a missing capability is not an assumed-safe condition.
 
 **S20-A4 — `pg_has_role` capability matrix (supplementary only).** `pg_has_role`
 does not distinguish direct from inherited membership and short-circuits for
@@ -8743,20 +8875,32 @@ ORDER BY r.rolname;
 ```
 
 **S20-A8 — Effective schema CREATE (all roles).** Trusted DDL principals are the
-concrete allowlist from §18.5/§18.6: the schema owner / `buildora_migrator`
-where applicable, the reviewed `<dba_admin>` or provider-managed administrative
-identity where it legitimately requires schema DDL, and any other principal only
-if its DDL responsibility is explicitly documented and reviewed. All other roles
-must be false.
+concrete allowlist derivable from §18.5/§18.6:
+
+- `buildora_migrator` — the documented schema owner, where applicable.
+- `<dba_admin>` / provider-managed administrative identity — NOT a concrete role
+  name in §18.5; it is a placeholder for the DBA/provider session that executes
+  the provisioning block. No exact provider administrative principal is
+  identified by the current architecture, so A8 cannot receive a final expected
+  allowlist until target-provider mapping is completed. Until then, treat any
+  additional trusted principal as unresolved (PROVIDER/TARGET), not as approved.
+- No other role is trusted merely because it is named, granted USAGE, granted
+  function EXECUTE, or used by a reviewed workflow. `buildora_app`,
+  `buildora_pruner`, `buildora_bootstrap`, `buildora_bootstrap_definer`,
+  `buildora_observer`, and unrelated roles must be false.
+
+Superuser bypass is recorded separately and does not convert a false ordinary
+result into a pass.
 
 ```sql
 SELECT r.oid, r.rolname,
        has_schema_privilege(r.oid, 'public', 'CREATE') AS can_create_in_public
 FROM pg_roles AS r
 ORDER BY r.rolname;
--- expected: true only for the concrete trusted DDL principals above;
--- false for buildora_app, buildora_pruner, buildora_bootstrap,
--- buildora_bootstrap_definer, buildora_observer, and unrelated roles
+-- expected: true only for buildora_migrator (where it is the schema owner);
+--           all other documented roles false; any provider-managed principal
+--           remains unresolved until target-provider mapping (record as
+--           PROVIDER/TARGET, not as a pass)
 -- (superuser bypass recorded separately)
 ```
 
@@ -8895,6 +9039,13 @@ unexpected AS (
 grant_options AS (
   SELECT * FROM actual WHERE is_grantable = 'YES'
 ),
+duplicates AS (
+  -- duplicate ACL tuples (e.g. same privilege granted by multiple grantors)
+  SELECT table_name, column_name, privilege_type, is_grantable
+  FROM actual
+  GROUP BY table_name, column_name, privilege_type, is_grantable
+  HAVING count(*) > 1
+),
 unexpected_table_level AS (
   SELECT table_name, privilege_type
   FROM table_acl
@@ -8905,8 +9056,14 @@ SELECT 'unexpected', table_name, column_name, privilege_type FROM unexpected
 UNION ALL
 SELECT 'grant_option', table_name, column_name, privilege_type FROM grant_options
 UNION ALL
+SELECT 'duplicate_acl_tuple', table_name, column_name, privilege_type FROM duplicates
+UNION ALL
 SELECT 'table_level_grant', table_name, NULL::name, privilege_type FROM unexpected_table_level;
 -- expected: 0 rows
+-- Exact multiset equality is enforced by the combination of missing/unexpected
+-- (set equality) plus duplicate_acl_tuple (multiplicity); owner privileges are
+-- excluded by the grantee = target filter, and table-level grants are kept
+-- distinct via table_acl / unexpected_table_level.
 ```
 
 Owner privileges are not counted as explicit grants to the target role (filter by
@@ -9157,22 +9314,26 @@ email-verified user and seeded `SUPER_ADMIN` role. Observer connection as
 1. Session C: `BEGIN; SELECT id FROM public.platform_roles WHERE key = 'SUPER_ADMIN' FOR UPDATE;` (hold).
 2. Session A: `BEGIN; SELECT id FROM public.users WHERE id = $userId FOR UPDATE;` (hold).
 3. Session B (as `buildora_bootstrap`): `BEGIN; SELECT * FROM public.grant_bootstrap_super_admin($canonicalEmail);` (blocks on A).
-4. Observer: `SELECT pg_blocking_pids($bPid);` must contain A's PID;
-   `pg_stat_activity` shows B with `wait_event_type = 'Lock'` on the users
-   statement.
+4. Observer: `SELECT pg_blocking_pids($bPid);` must contain A's PID; this is
+   the primary evidence that B waits on A. `pg_stat_activity` may show B with
+   `wait_event_type = 'Lock'`; it is not required to expose the function's inner
+   SQL as the active query (the function is a single SQL statement from the
+   caller's view).
 5. `ROLLBACK` Session A.
 6. B acquires `users FOR SHARE` and proceeds to the role lock, where it blocks
    on C.
-7. Observer: `pg_blocking_pids($bPid)` contains C's PID; wait query is the
-   platform_roles statement (not the users statement).
+7. Observer: `pg_blocking_pids($bPid)` contains C's PID; this is the primary
+   evidence that B now waits on C. Do not require `pg_stat_activity.query` to
+   name the platform_roles statement.
 8. `ROLLBACK` Session C.
 9. B completes the insert and commits.
 
-Correlate the blocking relationships with the function's SQL source order
-(users SELECT ... FOR SHARE before platform_roles SELECT ... FOR UPDATE). `pg_locks`
-alone is not proof of row-lock ownership or acquisition order. This procedure
-proves the intended sequence under PostgreSQL 16+ and READ COMMITTED without
-modifying the production function or adding production code paths.
+Corroborate the blocking relationships with the function's SQL source order
+(users SELECT ... FOR SHARE before platform_roles SELECT ... FOR UPDATE). `pg_locks`alone is not proof of row-lock ownership or acquisition order. Observer
+visibility/permissions (e.g. `pg_read_all_stats`) are a separately verified
+prerequisite (S20 provider checks). This procedure proves the intended sequence
+under PostgreSQL 16+ and READ COMMITTED without modifying the production
+function or adding production code paths.
 
 **Class:** ISOLATED (multi-session).
 
