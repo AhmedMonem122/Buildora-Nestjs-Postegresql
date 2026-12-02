@@ -8762,19 +8762,45 @@ RESET ROLE;
 Verification after the self-grant (valid SQL + catalog inspection):
 
 ```sql
+-- Effective capabilities after self-grant:
 SELECT pg_has_role('a', 't', 'USAGE') AS a_usage_after,  -- true
        pg_has_role('a', 't', 'SET')   AS a_set_after;     -- true
 
-SELECT count(*) AS a_membership_rows,
-       bool_or(admin_option)  AS any_admin,
-       bool_or(inherit_option) AS any_inherit,
-       bool_or(set_option)    AS any_set
+-- Expected number of membership rows for (roleid = t, member = a) in this
+-- isolated setup: 2 (one original ADMIN-only row granted by the superuser,
+-- plus one self-granted usable row granted by role a).
+SELECT count(*) AS a_membership_rows
 FROM pg_auth_members
 WHERE roleid = (SELECT oid FROM pg_roles WHERE rolname = 't')
   AND member = (SELECT oid FROM pg_roles WHERE rolname = 'a');
--- expected: any_admin=true, any_inherit=true, any_set=true
--- (multiple grantor rows may exist; bool_or collapses them)
+-- expected: 2
+
+-- Explicitly identify the self-grant row (grantor = role a) and verify its
+-- per-row capability values. Do not rely on bool_or alone, because bool_or
+-- can combine values from multiple grantor rows.
+SELECT m.grantor,
+       g.rolname AS grantor_name,
+       m.admin_option,
+       m.inherit_option,
+       m.set_option
+FROM pg_auth_members AS m
+JOIN pg_roles AS g ON g.oid = m.grantor
+WHERE m.roleid = (SELECT oid FROM pg_roles WHERE rolname = 't')
+  AND m.member = (SELECT oid FROM pg_roles WHERE rolname = 'a')
+  AND m.grantor = (SELECT oid FROM pg_roles WHERE rolname = 'a');
+-- expected: 1 row; grantor_name = 'a';
+--            admin_option = false, inherit_option = true, set_option = true
+
+-- For contrast, the original ADMIN-only row (grantor = superuser) retains:
+-- admin_option = true, inherit_option = false, set_option = false.
 ```
+
+The distinction: the original membership row (grantor = superuser) carries
+ADMIN OPTION with INHERIT FALSE / SET FALSE, so it confers no ordinary usable
+access by itself. The additional self-granted row (grantor = role a) carries
+INHERIT TRUE / SET TRUE with ADMIN OPTION FALSE, so it confers ordinary usable
+membership. Together they make `a` both an administrator and a usable member;
+the self-grant is the escalation that makes ADMIN OPTION dangerous.
 
 The same self-grant procedure applies to `b` and `c`: each ADMIN holder can
 perform the identical escalation on its own membership in `t`. Therefore `a`,
@@ -8973,6 +8999,7 @@ table_acl AS (
   -- table-level ACL entries on the protected tables (relacl)
   SELECT n.nspname AS table_schema,
          c.relname AS table_name,
+         a.grantor,
          a.grantee,
          a.privilege_type,
          a.is_grantable
@@ -8988,6 +9015,8 @@ column_acl AS (
   SELECT n.nspname AS table_schema,
          c.relname AS table_name,
          a.attname AS column_name,
+         acl.grantor,
+         acl.grantee,
          acl.privilege_type,
          acl.is_grantable
   FROM pg_class AS c
@@ -9001,7 +9030,10 @@ column_acl AS (
     AND acl.grantee = (SELECT role_oid FROM target)
 ),
 actual AS (
-  SELECT table_name, column_name, privilege_type, is_grantable
+  -- grantee is filtered to exactly one target role (target CTE), so it is
+  -- constant across actual rows; grantor is retained because aclexplode emits
+  -- one row per grantor/grantee/privilege combination.
+  SELECT table_name, column_name, grantor, grantee, privilege_type, is_grantable
   FROM column_acl
 ),
 expected(table_name, column_name, privilege_type) AS (
@@ -9040,10 +9072,14 @@ grant_options AS (
   SELECT * FROM actual WHERE is_grantable = 'YES'
 ),
 duplicates AS (
-  -- duplicate ACL tuples (e.g. same privilege granted by multiple grantors)
-  SELECT table_name, column_name, privilege_type, is_grantable
+  -- duplicate ACL tuples: only rows sharing the complete ACL tuple are flagged.
+  -- grantor is part of the grouping key so legitimate grants from different
+  -- grantors are not treated as duplicates. grantee is filtered to exactly one
+  -- target role (target CTE invariant), so it is constant and need not be a
+  -- grouping key, but is retained in actual for tuple completeness.
+  SELECT table_name, column_name, privilege_type, is_grantable, grantor, grantee
   FROM actual
-  GROUP BY table_name, column_name, privilege_type, is_grantable
+  GROUP BY table_name, column_name, privilege_type, is_grantable, grantor, grantee
   HAVING count(*) > 1
 ),
 unexpected_table_level AS (
@@ -9061,9 +9097,12 @@ UNION ALL
 SELECT 'table_level_grant', table_name, NULL::name, privilege_type FROM unexpected_table_level;
 -- expected: 0 rows
 -- Exact multiset equality is enforced by the combination of missing/unexpected
--- (set equality) plus duplicate_acl_tuple (multiplicity); owner privileges are
--- excluded by the grantee = target filter, and table-level grants are kept
--- distinct via table_acl / unexpected_table_level.
+-- (set equality) plus duplicate_acl_tuple (multiplicity). Duplicate detection
+-- groups by the complete ACL tuple: table_name, column_name, privilege_type,
+-- is_grantable, grantor (and grantee, which is constant because actual is
+-- filtered to the single target role via the target CTE). Table-level grants
+-- are kept distinct via table_acl / unexpected_table_level. Owner privileges
+-- are excluded by the grantee = target filter.
 ```
 
 Owner privileges are not counted as explicit grants to the target role (filter by
@@ -9329,7 +9368,7 @@ email-verified user and seeded `SUPER_ADMIN` role. Observer connection as
 9. B completes the insert and commits.
 
 Corroborate the blocking relationships with the function's SQL source order
-(users SELECT ... FOR SHARE before platform_roles SELECT ... FOR UPDATE). `pg_locks`alone is not proof of row-lock ownership or acquisition order. Observer
+(users SELECT ... FOR SHARE before platform_roles SELECT ... FOR UPDATE). `pg_locks` alone is not proof of row-lock ownership or acquisition order. Observer
 visibility/permissions (e.g. `pg_read_all_stats`) are a separately verified
 prerequisite (S20 provider checks). This procedure proves the intended sequence
 under PostgreSQL 16+ and READ COMMITTED without modifying the production
