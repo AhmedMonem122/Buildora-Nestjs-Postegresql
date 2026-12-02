@@ -9030,11 +9030,20 @@ column_acl AS (
     AND acl.grantee = (SELECT role_oid FROM target)
 ),
 actual AS (
-  -- grantee is filtered to exactly one target role (target CTE), so it is
-  -- constant across actual rows; grantor is retained because aclexplode emits
-  -- one row per grantor/grantee/privilege combination.
+  -- Complete ACL tuple for duplicate detection: includes grantor and grantee.
+  -- grantee is filtered to exactly one target role (target CTE invariant), so
+  -- it is constant across actual rows; grantor is retained because aclexplode
+  -- emits one row per grantor/grantee/privilege combination.
   SELECT table_name, column_name, grantor, grantee, privilege_type, is_grantable
   FROM column_acl
+),
+actual_privileges AS (
+  -- Projected intended privilege tuple for expected-versus-actual comparison.
+  -- Grantor identity is not part of the expected security policy, so it is
+  -- deliberately excluded here; duplicate detection (below) retains the full
+  -- actual tuple including grantor and grantee.
+  SELECT table_name, column_name, privilege_type, is_grantable
+  FROM actual
 ),
 expected(table_name, column_name, privilege_type) AS (
   VALUES
@@ -9053,7 +9062,7 @@ expected(table_name, column_name, privilege_type) AS (
 ),
 missing AS (
   SELECT e.* FROM expected e
-  LEFT JOIN actual a
+  LEFT JOIN actual_privileges a
     ON a.table_name = e.table_name
    AND a.column_name = e.column_name
    AND a.privilege_type = e.privilege_type
@@ -9061,7 +9070,7 @@ missing AS (
 ),
 unexpected AS (
   SELECT a.table_name, a.column_name, a.privilege_type, a.is_grantable
-  FROM actual a
+  FROM actual_privileges a
   LEFT JOIN expected e
     ON a.table_name = e.table_name
    AND a.column_name = e.column_name
@@ -9069,7 +9078,7 @@ unexpected AS (
   WHERE e.table_name IS NULL
 ),
 grant_options AS (
-  SELECT * FROM actual WHERE is_grantable = 'YES'
+  SELECT * FROM actual_privileges WHERE is_grantable = 'YES'
 ),
 duplicates AS (
   -- duplicate ACL tuples: only rows sharing the complete ACL tuple are flagged.
