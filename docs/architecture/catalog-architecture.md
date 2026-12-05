@@ -112,6 +112,23 @@ approved decision list.
 18. Bootstrap S20 is a separate deferred milestone and is not authorized by this
     task.
 
+The following additional decisions were approved during the Category Foundation
+design review and are equally binding:
+
+19. Category names are unique per parent, including root categories. The same
+    name may exist under different parents.
+20. Category name uniqueness is case-insensitive.
+21. No hard maximum category depth.
+22. Newly created categories default to `ACTIVE`.
+23. Renaming an `INACTIVE` category is allowed.
+24. Reparenting preserves the category's existing status, whether `ACTIVE` or
+    `INACTIVE`, including root reparenting.
+25. Administrative responses may include `id`, `name`, `parentId`, `status`,
+    `createdAt`, and `updatedAt`. Nested `children` are included only for
+    endpoints that return a tree; not every admin operation must return a full
+    tree.
+26. Maximum category name length is 120 characters.
+
 ---
 
 ## 4. Grouped elaboration (derived, not new rules)
@@ -130,7 +147,14 @@ new business rule.
 ### 4.2 Category tree
 
 - Strict single-parent tree: each category has at most one parent.
+- Root categories are represented by `parentId = null`; no sentinel value is used.
 - No aliases, DAG edges, or inheritance.
+- No hard maximum category depth.
+- Tree construction and traversal must safely handle deep trees without relying
+  on unbounded call-stack recursion.
+- Category names are unique per parent, case-insensitively.
+- Application-level cycle prevention under the category-tree advisory lock is
+  mandatory.
 
 ### 4.3 Attributes and variants
 
@@ -148,6 +172,9 @@ new business rule.
 - No hard deletion. Restore preserves identity.
 - Product states: `DRAFT`, `PUBLISHED`, `ARCHIVED`.
 - Variant and Category states: `ACTIVE`, `INACTIVE`.
+- Newly created categories default to `ACTIVE`.
+- Renaming is allowed for `ACTIVE` and `INACTIVE` categories.
+- Reparenting preserves the category's existing status.
 
 ### 4.5 Attribute values and variant identity
 
@@ -191,6 +218,26 @@ new business rule.
 
 ---
 
+### 4.11 Administrative responses
+
+- Administrative responses may include `id`, `name`, `parentId`, `status`,
+  `createdAt`, and `updatedAt`.
+- Nested `children` are included only for endpoints that return a tree.
+- This does not change the exact public response contract.
+
+### 4.12 Name normalization
+
+- Trim leading and trailing whitespace before saving a category name.
+- Reject names that become empty after trimming.
+- Preserve the intended display casing of the name.
+- Apply consistent normalization and case-insensitive uniqueness rules across DTO
+  validation, service logic, and database constraints.
+- The approved 120-character maximum must be enforced consistently across DTO
+  validation and database storage, with service-level normalization and
+  validation kept consistent.
+- Do not silently introduce accent-insensitive matching or other Unicode
+  equivalence rules without an explicit decision.
+
 ## 5. Implementation details to be designed
 
 These are not approved decisions. They must be designed during implementation without
@@ -198,15 +245,19 @@ altering approved decisions.
 
 - Prisma model definitions and column types for `Category` (and later `Product`,
   `ProductVariant`, attribute, option, value, and assignment models).
-- Root-parent storage representation (nullable `parentId` vs. sentinel) and cycle
-  prevention for the single-parent tree.
-- Category name uniqueness scope and collation/case sensitivity.
-- Default status for newly created categories.
+- Root categories use nullable `parentId`; no sentinel value is used. Cycle
+  prevention for the single-parent tree remains required.
+- Name normalization and the approved 120-character maximum length, applied
+  consistently in DTO validation, service logic, and database constraints.
+- Deep-tree construction and traversal without unbounded call-stack recursion.
 - Admin mutation API contract (create, rename, reparent, activate, deactivate,
   restore), request/response DTOs, and validation limits.
 - Error codes and HTTP status mapping for invalid parent, inactive-parent blocks,
   and visibility-related outcomes.
-- Concurrency and locking strategy for tree mutations and ordering.
+- Concurrency and locking strategy for tree mutations and ordering, as specified
+  in §5.1.
+- Database uniqueness strategy, as specified in §5.2.
+- Deep-tree handling, as specified in §5.3.
 - Whether Additional categories are stored as separate assignment rows.
 - Attribute model details: assignment to categories, mode representation, option
   storage, typed value payload storage, immutability enforcement, and variant
@@ -214,6 +265,7 @@ altering approved decisions.
 - Public endpoint serialization, controller placement, and integration with the
   response envelope.
 - Sorting implementation (database `ORDER BY` vs. application-level).
+- Administrative response fields, as specified in §4.11.
 - Test strategy (unit and e2e), including test-only insertion of
   `UserPlatformRole` for permission-guarded paths.
 - Recommended first implementation slice: categories (schema + public read API +
@@ -222,20 +274,55 @@ altering approved decisions.
 
 ---
 
+### 5.1 Category-tree mutation concurrency
+
+- All category-tree mutations acquire the same fixed PostgreSQL transaction-level
+  advisory lock.
+- Acquire the advisory lock before any category row lock.
+- Use `READ COMMITTED`.
+- Re-read the latest committed tree state after acquiring the advisory lock.
+- Perform cycle detection after acquiring the lock and before updating.
+- Acquire affected category row locks in ascending ID order.
+- Perform validation and updates in the same transaction.
+- Use conditional updates as the final claim.
+- No external calls inside the transaction.
+- The advisory lock is released automatically at commit or rollback.
+- Do not lock the acting user row for category mutations.
+- Do not automatically require product/category assignment operations to acquire
+  the tree advisory lock unless a specific protected invariant requires it.
+- The advisory lock serializes category-tree mutations and prevents concurrent
+  reparent operations from creating cycles.
+
+### 5.2 Database uniqueness strategy
+
+- Non-root sibling uniqueness is enforced across `(parent_id, lower(name))`.
+- Root uniqueness requires a separate partial unique index on `lower(name)`
+  where `parent_id IS NULL`.
+- A normal composite unique constraint does not prevent duplicate root names
+  because PostgreSQL treats NULL values as distinct by default.
+- Keep the direct self-parent `CHECK` constraint as a supplementary safeguard
+  only; it does not prevent longer cycles.
+- Application-level cycle detection under the advisory lock remains mandatory.
+
+### 5.3 Deep-tree handling
+
+- Unlimited depth does not permit unsafe recursive implementation.
+- Tree construction and traversal must safely handle deep trees without relying
+  on unbounded call-stack recursion.
+- Preserve the approved public tree response and visibility rules.
+
 ## 6. Genuine unresolved questions
 
 These cannot be answered from the approved decisions or existing repository
 documentation and require a design decision before or during implementation.
 
-1. Category name uniqueness scope and case sensitivity (global vs. per parent;
-   case-sensitive vs. case-insensitive).
-2. Maximum category depth, if any, and the mechanism for preventing cycles.
-3. Default status of newly created categories (`ACTIVE` vs. `INACTIVE`).
-4. Exact admin endpoint paths, payloads, and validation limits.
-5. Concurrency semantics for simultaneous tree mutations (locking and ordering).
-6. Rename-related technical implications for categories (validation, ordering, and
-   any internal identifier or reference handling), excluding uniqueness scope and
-   case sensitivity, which are covered by question 1.
+1. Exact admin endpoint paths, payloads, and validation limits.
+2. Rename-related technical implications for categories, limited to validation
+   after name normalization, handling uniqueness conflicts during rename or
+   reparent, and preserving category identity and references. The following are
+   already approved and must not be reopened: renaming `INACTIVE` categories is
+   allowed; category names are unique per parent, case-insensitively; and
+   reparenting preserves status.
 
 ---
 
