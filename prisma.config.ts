@@ -12,6 +12,9 @@ export default defineConfig({
   schema: 'prisma/schema.prisma',
   migrations: {
     path: 'prisma/migrations',
+    // Prisma ORM v7 only seeds on an explicit `prisma db seed`; the script is
+    // idempotent and seeds the platform RBAC catalogs (§19).
+    seed: 'tsx prisma/seed.ts',
   },
   datasource: {
     url: migrationsUrl,
