@@ -79,6 +79,13 @@ enum SecurityEventType {
   @@map("security_event_type")
 }
 
+enum CategoryStatus {
+  ACTIVE
+  INACTIVE
+
+  @@map("category_status")
+}
+
 // ---------------------------------------------------------------------------
 // Managed models
 // ---------------------------------------------------------------------------
@@ -411,6 +418,25 @@ model SecurityEvent {
   @@index([subjectUserId, createdAt])
   @@index([vendorId, createdAt])
   @@map("security_events")
+}
+
+// ---------------------------------------------------------------------------
+// Catalog models
+// ---------------------------------------------------------------------------
+
+model Category {
+  id        String         @id @default(uuid(7)) @db.Uuid
+  name      String         @db.VarChar(120)
+  parentId  String?        @map("parent_id") @db.Uuid
+  status    CategoryStatus @default(ACTIVE)
+  createdAt DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  parent   Category?  @relation("CategoryTree", fields: [parentId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  children Category[] @relation("CategoryTree")
+
+  @@index([parentId])
+  @@map("categories")
 }
 
 // ---------------------------------------------------------------------------
