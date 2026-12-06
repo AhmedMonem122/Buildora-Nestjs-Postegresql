@@ -19,6 +19,13 @@ import { HealthModule } from './modules/health/health.module.js';
 import { UsersModule } from './modules/users/users.module.js';
 import { VendorsModule } from './modules/vendors/vendors.module.js';
 import { CatalogModule } from './modules/catalog/catalog.module.js';
+import { InventoryModule } from './modules/inventory/inventory.module.js';
+import { NotificationsModule } from './modules/notifications/notifications.module.js';
+import { JobsModule } from './modules/jobs/jobs.module.js';
+import { StorageModule } from './modules/storage/storage.module.js';
+import { RealtimeModule } from './modules/realtime/realtime.module.js';
+import { MessagingModule } from './modules/messaging/messaging.module.js';
+import { RfqModule } from './modules/rfq/rfq.module.js';
 
 const nodeEnvironment = process.env.NODE_ENV ?? 'development';
 
@@ -43,6 +50,13 @@ const nodeEnvironment = process.env.NODE_ENV ?? 'development';
     UsersModule,
     VendorsModule,
     CatalogModule,
+    InventoryModule,
+    NotificationsModule,
+    JobsModule,
+    StorageModule,
+    RealtimeModule,
+    MessagingModule,
+    RfqModule,
   ],
   providers: [
     RateLimitService,

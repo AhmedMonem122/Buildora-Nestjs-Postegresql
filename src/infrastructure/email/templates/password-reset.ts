@@ -1,3 +1,5 @@
+import pug from 'pug';
+
 export const PASSWORD_RESET_TAG = 'password-reset';
 
 const RESET_PATH = '/auth/reset-password';
@@ -8,14 +10,15 @@ export interface PasswordResetTemplate {
   text: string;
 }
 
-function escapeHtml(value: string): string {
-  return value
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&#39;');
-}
+const RESET_TEMPLATE = `doctype html
+html(lang="en")
+  body(style="font-family:Arial,sans-serif;line-height:1.5;color:#1f2937")
+    h1 Reset your password
+    p We received a request to reset the password for your Buildora account.
+    p
+      a(href=url) Choose a new password
+    p This link is single-use and expires soon. If you did not request it, you can ignore this message.
+`;
 
 /**
  * Builds the reset link only from the validated application URL. Request Host
@@ -31,19 +34,11 @@ export function buildPasswordResetUrl(appUrl: string, token: string): string {
 }
 
 export function buildPasswordResetTemplate(resetUrl: string): PasswordResetTemplate {
-  const safeUrl = escapeHtml(resetUrl);
+  const html = pug.render(RESET_TEMPLATE, { url: resetUrl });
 
   return {
     subject: 'Reset your Buildora password',
-    html: `<!doctype html>
-<html lang="en">
-  <body style="font-family:Arial,sans-serif;line-height:1.5;color:#1f2937">
-    <h1>Reset your password</h1>
-    <p>We received a request to reset the password for your Buildora account.</p>
-    <p><a href="${safeUrl}">Choose a new password</a></p>
-    <p>This link is single-use and expires soon. If you did not request it, you can ignore this message.</p>
-  </body>
-</html>`,
+    html,
     text: `Reset your Buildora password\n\nUse this single-use link to choose a new password:\n${resetUrl}\n\nThis link is single-use and expires soon. If you did not request it, you can ignore this message.\n`,
   };
 }

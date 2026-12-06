@@ -14,6 +14,7 @@ import {
   buildPasswordResetUrl,
   PASSWORD_RESET_TAG,
 } from './templates/password-reset.js';
+import { buildNotificationTemplate } from './templates/notification.js';
 
 export interface SendEmailVerificationInput {
   userId: string;
@@ -25,6 +26,13 @@ export interface SendPasswordResetInput {
   userId: string;
   email: string;
   token: string;
+}
+
+export interface SendNotificationInput {
+  userId: string;
+  email: string;
+  title: string;
+  body?: string;
 }
 
 /**
@@ -77,6 +85,23 @@ export class EmailService {
       await this.provider.send(message);
     } catch (error) {
       this.logDeliveryFailure(error, input.userId, PASSWORD_RESET_TAG);
+    }
+  }
+
+  async sendNotification(input: SendNotificationInput): Promise<void> {
+    const template = buildNotificationTemplate(input.title, input.body);
+    const message: EmailMessage = {
+      to: { email: input.email },
+      subject: template.subject,
+      html: template.html,
+      text: template.text,
+      tags: ['notification'],
+    };
+
+    try {
+      await this.provider.send(message);
+    } catch (error) {
+      this.logDeliveryFailure(error, input.userId, 'notification');
     }
   }
 
