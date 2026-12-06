@@ -18,6 +18,7 @@ import { AuthModule } from './modules/auth/auth.module.js';
 import { HealthModule } from './modules/health/health.module.js';
 import { UsersModule } from './modules/users/users.module.js';
 import { VendorsModule } from './modules/vendors/vendors.module.js';
+import { CatalogModule } from './modules/catalog/catalog.module.js';
 
 const nodeEnvironment = process.env.NODE_ENV ?? 'development';
 
@@ -41,6 +42,7 @@ const nodeEnvironment = process.env.NODE_ENV ?? 'development';
     AuthModule,
     UsersModule,
     VendorsModule,
+    CatalogModule,
   ],
   providers: [
     RateLimitService,
