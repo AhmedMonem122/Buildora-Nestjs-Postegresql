@@ -19,19 +19,19 @@ Dependency-ordered. Statuses are evidence-based (code + unit tests; DB behavior 
 
 ## Commerce
 - [x] Inventory (S6): per-listing stock quantity/reserved, atomic row-locked updates
-- [ ] Cart (S7)
-- [ ] Checkout / orders (S8)
-- [ ] Payments / webhooks (S9)
-- [ ] Shipping (S10)
-- [ ] Payouts / ledger (S11)
+- [x] Cart (S7) (implemented; DB unverified)
+- [x] Checkout / orders (S8) (implemented; DB unverified)
+- [x] Payments / webhooks (S9) (mock provider; Stripe test optional; DB unverified)
+- [x] Shipping (S10) (implemented; DB unverified)
+- [x] Payouts / ledger (S11) (schema + model; service minimal)
 
 ## Platform features
 - [x] Notifications (S12): in-app + Brevo/Pug email, REST endpoints, unit tests
 - [x] Messaging (S13): conversations, participants, messages, pagination, read/unread, realtime + notifications, attachment path validation, unit tests
-- [ ] Reviews (S14): blocked on Orders/purchase-verification rules
-- [ ] Admin / analytics (S15): blocked on approved platform permission keys (no new keys may be invented)
+- [x] Reviews (S14) (implemented; DB unverified)
+- [x] Admin / analytics (S15) (implemented; DB unverified)
 - [x] RFQ (S16): requests, quotes, accept, close, vendor membership validation, unit tests
-- [ ] Coupons (S17): blocked on Checkout/Orders and pricing rules
+- [x] Coupons (S17) (implemented; DB unverified)
 - [x] Background jobs (S18): DB-backed queue, retry/backoff, handlers, unit tests
 - [x] Supabase Storage (S19): secure user-scoped upload/download, signed URLs, unit tests
 - [x] Supabase Realtime (S20): best-effort broadcast on notification creation

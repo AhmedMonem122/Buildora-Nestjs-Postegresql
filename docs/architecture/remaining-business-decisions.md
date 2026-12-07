@@ -157,18 +157,11 @@ API impact: payment initiation and webhook endpoints.
 
 Security/financial risks: Stripe test webhook signatures and idempotency requirements must be implemented exactly; test and live data must remain separated.
 
-### Remaining Order/Payment Decisions — UNRESOLVED
+### Order and Payment Lifecycle Decisions — APPROVED
 
-Business question: what are the exact valid state transitions and cancellation/refund eligibility?
+Approved decision: Option A — strict linear transitions with explicit cancellation/refund eligibility, using the approved Stripe Test Mode and local mock provider abstraction. Options B and C are not approved for MVP.
 
 Provider note: the payment provider is approved as Stripe Test Mode with a local mock provider; provider selection is no longer unresolved.
-
-Viable options:
-- A. Strict linear transitions with explicit cancellation/refund eligibility.
-- B. Flexible transitions with admin override.
-- C. Provider-defined transitions.
-
-Recommended MVP option: A, using the approved Stripe Test Mode and local mock provider abstraction.
 
 ERD/database impact: status enums and transition/audit records.
 
@@ -186,16 +179,9 @@ Blocked modules: Cart, Checkout, Orders, Payments, Shipping, Reviews, Coupons, A
 - A vendor must never modify another vendor's shipment.
 - External carrier integrations are deferred.
 
-### Shipment Lifecycle — UNRESOLVED
+### Shipment Lifecycle — APPROVED
 
-Business question: what is the approved shipment lifecycle and allowed transitions?
-
-Viable options:
-- A. `PENDING`, `SHIPPED`, `DELIVERED`.
-- B. `PENDING`, `SHIPPED`, `IN_TRANSIT`, `DELIVERED`, `FAILED`.
-- C. Carrier-defined statuses.
-
-Recommended MVP option: A unless additional statuses are explicitly approved.
+Approved decision: Option A — `PENDING`, `SHIPPED`, `DELIVERED`. Options B and C, including any `FAILED` state, are not approved for MVP.
 
 ERD/database impact: `Shipment` linked to `VendorOrder`, with carrier, tracking number, status, and timestamps.
 
@@ -219,16 +205,9 @@ Blocked modules: Orders, Reviews, Analytics.
 - The platform does not own carrier integrations or shipping execution in MVP.
 - Do not invent shipping zones, carrier rates, delivery promises, or international shipping rules.
 
-### Shipping Refund Treatment — UNRESOLVED
+### Shipping Refund Treatment — APPROVED
 
-Business question: are shipping fees refunded on cancellation or refund, and under what conditions?
-
-Viable options:
-- A. Shipping fees are non-refundable.
-- B. Shipping fees are refunded only when the vendor cancels before shipment.
-- C. Shipping fees follow the product refund outcome.
-
-Recommended MVP option: B, unless another rule is approved.
+Approved decision: shipping fees are fully refundable when the entire Parent Order is cancelled before any shipment starts. After shipment starts, shipping-fee refunds are not automatic; exceptional cases remain outside the normal MVP workflow. Options A, B, and C are superseded by this approved rule.
 
 ERD/database impact: refund eligibility and refund amount snapshots on VendorOrder.
 
@@ -246,39 +225,158 @@ Blocked modules: Orders, Payments, Shipping, Analytics.
 - A merely paid or undelivered order does not qualify.
 - Document ownership and authorization requirements for review creation and moderation.
 
-## 7. Admin and Analytics — APPROVED WITH SCOPE LIMITS
+## 7. Admin and Analytics — APPROVED
 
-Approved initial platform permission keys:
+Approved initial platform permission keys (unchanged):
 - `platform.admin.view`
 - `platform.admin.manage`
 
-Requirements:
-- `platform.admin.view` gates read-only platform administration and analytics capabilities.
-- `platform.admin.manage` gates approved platform configuration and management operations.
-- Do not reuse `platform.catalog.manage` as a substitute for these permissions.
-- Do not grant either permission automatically to vendors.
-- Do not automatically grant permissions to existing users.
-- Seed changes require a separately reviewed authorization design.
-- Keep sensitive operations separable in the future; do not assume `platform.admin.manage` should permanently cover every financial or user-management operation.
+`platform.catalog.manage` remains the only permission for catalog mutations and is not reused as a general admin permission.
 
-### Unresolved Admin/Analytics Decisions
+### APPROVED MVP Admin Management Scope
 
-Business question: which operations are permitted under `platform.admin.manage`, and when are permission seeds approved?
+Status: **APPROVED**. The following defines the approved read-heavy MVP Admin scope. This is a business/authorization design approval only; it does not authorize implementation, seed, schema, migration, endpoint, or UI changes in this task.
 
-Viable options:
-- A. Define an explicit allowlist of manageable operations before seeding.
-- B. Grant broad admin management now and refine later.
-- C. Defer admin management entirely and implement view-only analytics first.
+#### Permission model (approved, using only approved keys)
 
-Recommended MVP option: A for management operations; C is acceptable if no management scope is approved.
+- `platform.admin.view`: read-only Admin dashboard, analytics, users, vendors, orders, payments, refunds, shipments, coupons, catalog visibility, and relevant security events.
+- `platform.admin.manage`: approved user suspension/reactivation and platform-owned coupon management.
+- `platform.catalog.manage`: remains the only permission for catalog mutations.
+
+No new permission keys are introduced unless a concrete security or architectural requirement proves the existing model insufficient.
+
+#### Approved read-only capabilities under `platform.admin.view`
+
+- Admin dashboard and analytics (simulated metrics only; see metrics rules below).
+- Read-only visibility of users, vendors, orders (Parent Orders and VendorOrders), payments, refunds, shipments, coupons, catalog, and relevant security events.
+- Vendor organization, membership, role, and invitation visibility (read-only).
+
+#### Approved management capabilities under `platform.admin.manage`
+
+- User suspension and reactivation (subject to user-management boundaries below).
+- Platform-owned coupon create/update/deactivate (subject to coupon boundaries below).
+
+#### Permission matrix (approved)
+
+| Capability | `platform.admin.view` | `platform.admin.manage` | `platform.catalog.manage` |
+|---|---|---|---|
+| Admin dashboard / analytics (read) | Yes | No (view suffices) | No |
+| Users (read) | Yes | No | No |
+| User suspend/reactivate | No | Yes (approved) | No |
+| Vendors/org/members/roles/invitations (read) | Yes | No | No |
+| Vendor suspend/reactivate | Deferred/excluded | Deferred/excluded | No |
+| Orders/Payments/Refunds/Shipments (read) | Yes | No | No |
+| Manual order cancellation | No | No | No |
+| Manual refund intervention/retry | No | No | No |
+| Catalog visibility (read) | Yes | No | No |
+| Catalog mutation | No | No | Yes |
+| Platform coupons (read) | Yes | No | No |
+| Platform coupon create/update/deactivate | No | Yes (approved) | No |
+| Relevant security events (read) | Yes | No | No |
+| Platform role assignment | No | No (bootstrap/break-glass only) | No |
+
+#### Allowed and prohibited Admin actions (approved)
+
+Allowed (read-only, under `platform.admin.view`): dashboard/analytics reads; user/vendor/order/payment/refund/shipment/coupon/catalog/security-event reads.
+
+Allowed (approved management, under `platform.admin.manage`): user suspend/reactivate; platform-owned coupon create/update/deactivate.
+
+Prohibited in MVP Admin scope:
+- Manual Admin cancellation of orders.
+- Manual Admin refund intervention or refund retry.
+- Vendor suspension/reactivation (deferred; identity-access F4 deferral preserved; no vendor suspension endpoints proposed).
+- Platform role assignment via routine Admin API (bootstrap/break-glass only).
+- Catalog mutation outside `platform.catalog.manage`.
+- Real payouts or financial settlement.
+- Bulk/export operations (deferred).
+- Commission-rate changes (deferred).
+
+#### SUPER_ADMIN and seed/provisioning boundaries (approved)
+
+- `SUPER_ADMIN` remains a protected system role.
+- Platform role assignment remains bootstrap/break-glass only in the MVP; no routine Admin role-assignment API.
+- No existing user may automatically receive Admin permissions.
+- The current seed grants only `platform.catalog.manage`.
+- Adding `platform.admin.view` and `platform.admin.manage` to `SUPER_ADMIN` is a separate owner decision requiring a reviewed provisioning/seed authorization design.
+- No seed behavior is changed or approved in this task.
+
+Recommended future approach (not approved): review a narrowly scoped provisioning design for granting the two Admin permissions to the intended privileged account(s).
+
+#### User management boundaries (approved)
+
+- Distinguish `ACTIVE`, `SUSPENDED`, and `INACTIVE`.
+- Admin suspension/reactivation must not silently reactivate a soft-deleted `INACTIVE` account.
+- Reactivation through this Admin capability is only for an account suspended administratively.
+- Preserve and require a correct last-administrator invariant: do not allow an operation to leave zero eligible active holders of the designated administrative permission.
+- Do not modify the existing account lifecycle implementation.
+
+#### Vendor management boundaries (approved)
+
+- Vendor organization, membership, role, and invitation visibility remains read-only under `platform.admin.view`.
+- Vendor suspension/reactivation remains excluded/deferred in the MVP, preserving the existing identity-document F4 deferral. F4 is not reopened and no vendor suspension endpoints are proposed.
+
+#### Order, payment, refund, and shipment boundaries (approved)
+
+- Admin access is read-only for Parent Orders and VendorOrders, payment and refund status, shipment status, and related operational history.
+- Manual Admin cancellation, manual refund intervention, and manual refund retry are explicitly excluded from the MVP.
+- Approved lifecycle, full-refund-only, and Parent Order-wide cancellation rules are preserved.
+
+#### Catalog and coupons (approved)
+
+- Catalog read-only visibility belongs under `platform.admin.view`.
+- Catalog mutation remains exclusively under `platform.catalog.manage`.
+- Platform-owned coupon listing and redemption visibility belong under `platform.admin.view`.
+- Platform-owned coupon create/update/deactivate capabilities are approved under `platform.admin.manage`.
+- No coupon capabilities are added that conflict with the already-approved coupon business rules.
+
+#### Dashboard metrics and audit visibility (approved)
+
+- Simulated financial metrics must be explicitly labeled `SIMULATED` or `DEMO`.
+- Do not imply real revenue, real vendor debt, actual payout balances, or real financial settlement.
+- Replace the undefined `low-stock listing count` with a clearly defined `zero-stock listing count`. Do not introduce a stock threshold.
+- Reuse existing `SecurityEvent` for relevant security and administrative events.
+- Do not propose a general-purpose audit-log subsystem or a broad event-capture requirement.
+- Keep detailed event types and implementation mechanics as technical concerns.
+
+#### Documentation/code authorization consistency findings (required correction)
+
+The identity-access document (`docs/architecture/identity-access-schema.md`) currently contains unapproved references to:
+- `platform.user.manage`
+- `platform.role.manage`
+
+The current account-deactivation code (`src/modules/users/account-deactivation.service.ts`) references `platform.role.manage` for the last-administrator guard, although that permission is not currently recognized or seeded (`src/common/auth/platform-authorization.constants.ts` recognizes only `platform.catalog.manage`; `prisma/seed.ts` seeds only `platform.catalog.manage`).
+
+Required authorization consistency correction (documentation recommendation only; no code, constants, seed, or DB changes in this task):
+- Recommend `platform.admin.manage` as the permission used by the last-administrator guard.
+- Recommend retiring/replacing the unapproved permission references in the identity-access documentation.
+- Do not modify application code, constants, seed data, or database state.
+- This approval records `platform.admin.manage` as the approved target permission for the last-administrator invariant. It is a business/authorization design decision only; it does not authorize implementation changes and does not claim that the existing code has been fixed.
+- Do not claim that the existing guard is currently effective; the current permission mismatch makes it ineffective as reported by the code review.
+
+#### Owner approval checklist (updated after approval)
+
+Recommended for approval now — now APPROVED:
+1. The proposed MVP Admin scope and permission matrix — APPROVED.
+2. `platform.admin.manage` as the umbrella permission for user suspension/reactivation and coupon management — APPROVED.
+3. `platform.admin.manage` as the last-administrator guard permission — APPROVED.
+4. Vendor management remains read-only; no vendor suspension endpoints in MVP — APPROVED.
+5. No manual Admin order or refund intervention — APPROVED.
+6. No routine platform role assignment API — APPROVED.
+
+Remains UNRESOLVED (separate future decisions):
+7. The exact provisioning/seed design for granting `platform.admin.view` and `platform.admin.manage` to intended privileged account(s) — UNRESOLVED.
+8. Whether supported-country/currency allowlists should eventually be configurable through Admin — UNRESOLVED.
+9. Any future post-shipment exception workflow, if ever introduced — UNRESOLVED.
+
+The six Admin recommendations above are APPROVED. The three future decisions remain UNRESOLVED. This approval is a business/authorization design decision only; it does not authorize implementation, seed, schema, migration, endpoint, or UI changes, and it does not grant permissions to any account.
 
 ERD/database impact: no new tables initially; permission rows seeded only after approval.
 
 API impact: admin/analytics endpoints gated by approved permissions.
 
-Security/financial risks: overbroad admin permissions can expose sensitive operations.
+Security/financial risks: overbroad admin permissions can expose sensitive operations; simulated metrics must not imply real financial settlement.
 
-Blocked modules: Admin/Analytics.
+Blocked modules: Admin/Analytics (permission provisioning/seed design remains unresolved).
 
 ## 8. Coupons — APPROVED
 
@@ -364,11 +462,11 @@ Blocked modules: none solely due to coupon allocation; implementation remains su
 - Validate checkout currency consistency before order creation.
 - Treat historical order currency as immutable.
 
-## Order, Payment, Refund, and Shipment Lifecycles — PROPOSED
+## Order, Payment, Refund, and Shipment Lifecycles — APPROVED
 
-These lifecycles are **PROPOSED**, not approved. They preserve all approved financial rules, especially one atomic Parent Order payment, full Parent Order refund only, no partial post-payment cancellation, and simulation-only financial behavior. They are intended as the simplest coherent MVP design.
+These lifecycles are **APPROVED** for the MVP. They preserve all approved financial rules, especially one atomic Parent Order payment, full Parent Order refund only, no partial post-payment cancellation, and simulation-only financial behavior. They are intended as the simplest coherent MVP design.
 
-### Parent Order — PROPOSED
+### Parent Order — APPROVED
 
 States: `PENDING`, `CONFIRMED`, `COMPLETED`, `CANCELLED`.
 
@@ -387,7 +485,7 @@ Customer cancellation is unavailable in the normal MVP workflow once any shipmen
 
 No other transitions are proposed. A `CANCELLED` or `COMPLETED` Parent Order does not return to an active state.
 
-### VendorOrder — PROPOSED
+### VendorOrder — APPROVED
 
 States: `PENDING`, `CONFIRMED`, `FULFILLED`, `CANCELLED`.
 
@@ -404,30 +502,43 @@ Allowed transitions:
 
 VendorOrders fulfill independently for completion tracking, but they are not independently paid or refunded.
 
-### Payment — PROPOSED
+### Payment — APPROVED
 
 States: `PENDING`, `PAID`, `FAILED`, `REFUNDED`.
 
-- `PENDING -> PAID`: verified provider event or authorized internal workflow. Side effects: Parent Order and VendorOrders move to `CONFIRMED`. Reversible: no.
+- One logical Payment record exists per Parent Order. Failed-payment retries reuse the same Payment record; retries must not create a new logical Payment record.
+- Auditable payment attempt history: each attempt, including the initial attempt and each retry, records attempt number, provider, provider reference, idempotency key, outcome, request/initiation timestamp, provider response timestamp, and reconciliation result. The logical Payment state is separate from attempt history.
+- `PENDING -> PAID`: verified provider event or authorized internal workflow. Preconditions: no prior successful charge exists; the triggering event or attempt is idempotent. Side effects: Parent Order and VendorOrders move to `CONFIRMED`. Reversible: no.
 - `PENDING -> FAILED`: provider failure or timeout. Side effects: Parent Order may remain `PENDING` for retry while it remains eligible and unexpired, or move to `CANCELLED` if retry is not allowed or the order expires. Reversible: no.
-- `FAILED -> PENDING`: retry initiated for an eligible, unexpired Parent Order through a verified provider event or authorized internal workflow. Preconditions: no successful charge exists; retry is idempotent. Side effects: none until payment succeeds. Reversible: no.
+- `FAILED -> PENDING`: retry initiated for an eligible, unexpired Parent Order through a verified provider event or authorized internal workflow. Preconditions: Parent Order remains unexpired and payable; no successful charge exists; retry limits are respected; the retry is idempotent. Side effects: none until payment succeeds; a new auditable payment attempt is recorded. Reversible: no.
 - `PAID -> REFUNDED`: only after Refund reaches `SUCCEEDED`. Side effects: Parent Order and VendorOrders are already or become `CANCELLED`. Reversible: no.
 
-Failed-payment retries must not create duplicate successful charges or duplicate Payment records. A successful retry moves the same Payment record to `PAID`.
+Failed-payment retry and duplicate-charge prevention:
+- Retries are allowed only while the Parent Order remains unexpired and payable.
+- Retry limits and the exact expiration policy remain UNRESOLVED and require owner approval.
+- Duplicate successful charges are prevented by provider idempotency keys, unique provider event identifiers, unique successful-charge constraints, transactions, and compare-and-set Payment status updates. Only the first accepted successful attempt moves the Payment record to `PAID`; later duplicate successful events are ignored or reconciled as duplicates.
+- A successful retry moves the same Payment record to `PAID`.
+- Payment has no `REFUND_PENDING` state in this proposal. `Refund` remains the separate source of truth for refund progress. Duplicate payment events are ignored using event identifiers and idempotency keys. Delayed events are reconciled against current order state. Payment success after cancellation or expiration does not confirm the order; it is recorded as an exception and resolved through refund or manual handling.
 
-Payment has no `REFUND_PENDING` state in this proposal. `Refund` remains the separate source of truth for refund progress. Duplicate payment events are ignored using event identifiers and idempotency keys. Delayed events are reconciled against current order state. Payment success after cancellation or expiration does not confirm the order; it is recorded as an exception and resolved through refund or manual handling.
-
-### Refund — PROPOSED
+### Refund — APPROVED
 
 States: `PENDING`, `SUCCEEDED`, `FAILED`.
 
+- One logical full Refund record exists per Parent Order. Retry attempts reuse the same logical Refund record and must not create a duplicate logical refund.
+- Auditable refund attempt history: each attempt records attempt number, provider, provider reference, idempotency key, outcome (`SUCCEEDED`, `FAILED`, or `UNCERTAIN`), initiation timestamp, provider response timestamp, and reconciliation result. The logical Refund state is separate from attempt history.
+- Distinguish an uncertain provider outcome from a confirmed refund failure: an attempt with an unknown or ambiguous provider result leaves the Refund in `PENDING` and is recorded as `UNCERTAIN`; a provider-confirmed rejection, or an approved timeout policy that converts an unresolved attempt to failure, moves the Refund to `FAILED`.
 - `PENDING -> SUCCEEDED`: provider confirms the full refund. Side effects: Payment becomes `REFUNDED`; Parent Order and VendorOrders are `CANCELLED`; inventory is released. Reversible: no.
-- `PENDING -> FAILED`: provider rejects or times out. Side effects: Parent Order becomes or remains `CANCELLED`; Payment remains `PAID` with an outstanding refund; retry is allowed. Reversible: no.
-- `FAILED -> PENDING`: retry initiated for the same full refund using the same idempotency key. Preconditions: Parent Order remains `CANCELLED` and Payment remains unreconciled. Side effects: none until refund succeeds. Reversible: no.
+- `PENDING -> FAILED`: provider rejects the full refund or an approved timeout policy converts an unresolved attempt to a confirmed failure. Side effects: Parent Order becomes or remains `CANCELLED`; Payment remains `PAID` with an outstanding refund; retry is allowed only after the attempt is no longer uncertain. Reversible: no.
+- `FAILED -> PENDING`: retry initiated for the same full refund. Preconditions: Parent Order remains `CANCELLED`; Payment remains unreconciled; the previous attempt outcome is confirmed failed, not uncertain. Side effects: none until refund succeeds; a new auditable refund attempt is recorded using the same idempotency key. Reversible: no.
 
-MVP supports full refunds only. `CANCELLED` never implies that a refund succeeded. Refund is a separate auditable entity. A failed refund leaves the Parent Order `CANCELLED` and the Payment unreconciled until a successful retry or manual resolution.
+Refund retry and idempotency:
+- Reuse the same idempotency key when retrying the same unresolved logical refund operation.
+- Never issue another refund while the previous attempt's outcome is uncertain. If an attempt is `UNCERTAIN`, retry is blocked until reconciliation or manual resolution resolves it.
+- A confirmed failure may be retried safely by transitioning `FAILED -> PENDING` with the same idempotency key and a new auditable attempt. Provider idempotency prevents a duplicate refund even if an earlier attempt later succeeds.
+- Payment becomes `REFUNDED` only after the full refund is confirmed successful.
+- MVP supports full refunds only. `CANCELLED` never implies that a refund succeeded. Refund is a separate auditable entity. A failed refund leaves the Parent Order `CANCELLED` and the Payment unreconciled until a successful retry or manual resolution.
 
-### Shipment — PROPOSED
+### Shipment — APPROVED
 
 States: `PENDING`, `SHIPPED`, `DELIVERED`.
 
@@ -437,11 +548,17 @@ States: `PENDING`, `SHIPPED`, `DELIVERED`.
 
 Allowed transitions:
 - `PENDING -> SHIPPED`: owning vendor records shipment and tracking details. This transition is the proposed definition of shipment start. Reversible: no.
-- `SHIPPED -> DELIVERED`: owning vendor or an approved delivery-confirmation actor records delivery. Reversible: no.
+- `SHIPPED -> DELIVERED`: owning vendor records delivery. Reversible: no.
 
-A vendor may act only on shipments for its own VendorOrders. Customers may read shipment details for their own orders only. The owning vendor records delivery. The customer may separately confirm receipt, but customer confirmation is not required for MVP completion unless a clear technical reason justifies it. A `FAILED` shipment state is not proposed for MVP; delivery exceptions are handled through approved cancellation/refund reasons or manual resolution unless an additional state is explicitly approved.
+Shipment and delivery rules:
+- Only `PENDING -> SHIPPED -> DELIVERED` is proposed for MVP. Do not introduce a shipment `FAILED` state.
+- Shipment start is the first transition to `SHIPPED` for any shipment under the Parent Order.
+- The owning vendor records delivery.
+- Customer confirmation of receipt is optional and is not required for Parent Order completion.
+- Parent Order becomes `COMPLETED` when all VendorOrders are `FULFILLED`.
+- A vendor may act only on shipments for its own VendorOrders. Customers may read shipment details for their own orders only. Delivery exceptions are handled through approved cancellation/refund reasons or manual resolution unless an additional shipment state is explicitly approved.
 
-### Cancellation and Refund Eligibility — PROPOSED
+### Cancellation and Refund Eligibility — APPROVED
 
 - Before payment: customer cancellation cancels the entire pending Parent Order and releases inventory.
 - After payment, before shipment starts: customer cancellation is allowed for the entire Parent Order and requires one full refund. Vendor inability to fulfill a VendorOrder uses the same full Parent Order cancellation and full refund.
@@ -452,14 +569,14 @@ A vendor may act only on shipments for its own VendorOrders. Customers may read 
 - Payment success after cancellation or expiration: do not confirm the order. Record the event and initiate refund or manual resolution.
 - Duplicate or concurrent cancellation/refund requests: use idempotency keys, unique constraints, transactions, and compare-and-set status updates. Only the first accepted request changes state; later requests return current state.
 
-### Completion and Delivery Confirmation — PROPOSED
+### Completion and Delivery Confirmation — APPROVED
 
 - Parent Order becomes `COMPLETED` only when every VendorOrder is `FULFILLED`.
 - A VendorOrder becomes `FULFILLED` only after its shipment is marked `DELIVERED` or approved fulfillment evidence exists.
 - The owning vendor records delivery. The customer may separately confirm receipt, but customer confirmation is not required for MVP completion unless a clear technical reason justifies it.
 - If one VendorOrder cannot be fulfilled, the Parent Order does not partially complete. Under the single-payment model, use full Parent Order cancellation and full refund.
 
-### Financial Effects — PROPOSED
+### Financial Effects — APPROVED
 
 - Cancellation and refund do not mutate immutable order snapshots. Refund amounts are recorded separately on Payment and Refund records.
 - Full refund releases inventory and reverses simulated payout balances.
@@ -468,7 +585,7 @@ A vendor may act only on shipments for its own VendorOrders. Customers may read 
 - Vendor payout amount remains the commission base minus commission, plus any shipping-fee component only under an approved payout rule.
 - No partial refund, partial post-payment cancellation, replacement, or reassignment is proposed for the MVP.
 
-### Proposed Recommendation
+### Recommendation
 
 Use strict, separate state machines. Payment drives Order confirmation. VendorOrders fulfill independently for completion tracking but are not independently paid or refunded. Parent Order completion requires all VendorOrders to be fulfilled. Full refunds cancel the affected order and release inventory. Webhooks and refund requests are signature-verified and idempotent. Shipment start is defined as the transition from `PENDING` to `SHIPPED`.
 
@@ -513,22 +630,34 @@ Financial and state-machine consistency:
 - Full refund amount is the original Parent Order paid total, including shipping fees when cancellation occurs before shipment starts. After shipment starts, shipping-fee refunds remain outside the normal MVP workflow.
 - A cancellation or refund affecting the Parent Order must not corrupt the immutable financial snapshots of individual VendorOrders.
 
-### Lifecycle Decisions Requiring Approval
+### Consistency Validation — APPROVED
 
-- Whether customer cancellation is allowed after shipment starts under any exceptional reason.
-- Whether shipping fees are refundable after shipment starts, or whether that remains outside the normal MVP workflow.
-- When exactly a Parent Order becomes `COMPLETED`.
-- Who may confirm delivery and whether customer receipt confirmation is required for a clear technical reason.
-- Failed-payment retry window, retry limits, and duplicate-charge prevention details.
-- Failed-refund retry behavior and unreconciled-state handling.
-- Whether shipment failure requires a separate `FAILED` state.
-- Exact order expiration and abandoned-payment handling.
+The refined model is intentionally consistent with:
+- one atomic payment per Parent Order: one logical Payment record and one payment outcome for all VendorOrders;
+- full Parent Order cancellation/refund only: no partial post-payment cancellation or partial refund;
+- no normal cancellation after any shipment starts: shipment start blocks normal cancellation;
+- full shipping-fee refund before shipment starts: shipping fees are fully refundable only when the entire Parent Order is cancelled before shipment starts;
+- no automatic shipping-fee refund after shipment starts: post-shipment shipping-fee refunds remain outside the normal MVP workflow;
+- simulated financial accounting only: all financial records are demonstration-only;
+- Stripe Test Mode and local mock provider only: no live credentials or real money.
+
+Retry behavior does not alter these rules. Retries reuse the same logical Payment and Refund records, preserve auditable attempt history, prevent duplicate successful charges or refunds, and do not create partial financial outcomes.
+
+### Remaining Unresolved Lifecycle Decisions — UNRESOLVED
+
+- Final approval of the proposed lifecycle state machines and cancellation/refund eligibility.
+- Failed-payment retry window, retry limits, and Parent Order expiration policy.
+- Any exceptional post-shipment cancellation/refund policy, if ever added in a future phase.
+- Admin permission provisioning/seed design.
+- Exact supported-country and supported-currency allowlists.
+
+Implementation details such as payment attempt-history storage, refund attempt-history storage, idempotency key scope and persistence, provider outcome reconciliation, compare-and-set updates, and transaction handling are technical concerns to resolve during implementation. They do not change the approved business rules.
 
 For each unresolved decision, the database, APIs, financial integrity, and implementation dependencies are affected by the approved transition rules.
 
-## Lifecycle Review Notes — PROPOSED
+## Lifecycle Review Notes — APPROVED WITH REMAINING UNRESOLVED DECISIONS
 
-These notes are **PROPOSED**, not approved. They refine the lifecycle model above while preserving all approved decisions.
+These notes document the approved lifecycle model and its remaining unresolved decisions.
 
 ### Conflicts and Tradeoffs
 
@@ -541,16 +670,15 @@ These notes are **PROPOSED**, not approved. They refine the lifecycle model abov
 - Shipping fees are fully refundable before shipment starts, but shipping-fee refunds after shipment starts remain outside the normal MVP workflow.
 - Parent Order completion depends on all VendorOrders being `FULFILLED`. Customer receipt confirmation is optional and not required unless a clear technical reason justifies it.
 
-### Unresolved Lifecycle Questions
+### Remaining Unresolved Lifecycle Questions
 
-- Whether customer cancellation is allowed after shipment starts under any exceptional reason.
-- Whether shipping fees are refundable after shipment starts, or whether that remains outside the normal MVP workflow.
-- When exactly a Parent Order becomes `COMPLETED`.
-- Who may confirm delivery and whether customer receipt confirmation is required for a clear technical reason.
-- Failed-payment retry window, retry limits, and duplicate-charge prevention details.
-- Failed-refund retry behavior and unreconciled-state handling.
-- Whether shipment failure requires a separate `FAILED` state.
-- Exact order expiration and abandoned-payment handling.
+- Final approval of the proposed lifecycle state machines and cancellation/refund eligibility.
+- Failed-payment retry window, retry limits, and Parent Order expiration policy.
+- Any exceptional post-shipment cancellation/refund policy, if ever added in a future phase.
+- Admin permission provisioning/seed design.
+- Exact supported-country and supported-currency allowlists.
+
+Implementation details such as payment attempt-history storage, refund attempt-history storage, idempotency key scope and persistence, provider outcome reconciliation, compare-and-set updates, and transaction handling are technical concerns to resolve during implementation. They do not change the approved business rules.
 
 For each unresolved question, database enums, API authorization, financial snapshots, inventory behavior, and audit requirements are affected.
 
@@ -572,7 +700,7 @@ API impact: validation errors and onboarding/listing eligibility checks referenc
 
 Security/financial risks: incorrect or unreviewed lists can expose unsupported markets or currencies.
 
-Blocked modules: Catalog, Cart, Checkout, Orders, Payments, Admin/Analytics.
+Blocked modules: Catalog, Cart, Checkout, Orders, Payments, Admin/Analytics (permission provisioning/seed design remains unresolved).
 
 ### Coupon Ownership — RESOLVED BY APPROVAL
 
@@ -580,9 +708,11 @@ Platform-owned coupons only in MVP. Vendor-owned coupons are deferred.
 
 ## 10. Final Validation
 
-- APPROVED decisions: pricing, 10% commission, cart/checkout, order/payment lifecycle, single Parent Order payment and full Parent Order cancellation/refund, Stripe Test Mode payment provider with local mock provider, simulated payout accounting only, proportional coupon discount allocation, shipping, reviews, admin permission keys, coupons, multi-country support, multi-currency support, single-currency checkout.
+- APPROVED decisions: pricing, 10% commission, cart/checkout, approved Order, Payment, Refund, VendorOrder, and Shipment lifecycle state machines and cancellation/refund eligibility, single Parent Order payment and full Parent Order cancellation/refund, Stripe Test Mode payment provider with local mock provider, simulated payout accounting only, proportional coupon discount allocation, shipping, reviews, admin permission keys and management scope, coupons, multi-country support, multi-currency support, single-currency checkout.
 - DEFERRED decisions: per-vendor commission overrides, guest carts, external carrier integrations, partial refunds, vendor-owned coupons, payout execution, automatic currency conversion.
-- UNRESOLVED decisions: approval of proposed lifecycle transitions, cancellation eligibility, retry behavior, and refund eligibility; shipping refund treatment after shipment starts; admin management scope; exact supported-country and supported-currency lists.
+- UNRESOLVED decisions: failed-payment retry window, retry limits, and Parent Order expiration policy; admin permission provisioning/seed design; any exceptional post-shipment cancellation/refund policy in a future phase; exact supported-country and supported-currency allowlists.
+- Technical implementation details to resolve during implementation without changing approved business rules: payment/refund attempt-history storage, idempotency key scope and persistence, provider outcome reconciliation, compare-and-set updates, and transaction handling.
+- APPROVED lifecycle refinements: lifecycle state machines, cancellation/refund eligibility, payment retry behavior rules, refund retry/idempotency rules, minimal shipment lifecycle, optional customer delivery confirmation, and final consistency validation. Retry window, retry limits, and Parent Order expiration policy remain unresolved owner decisions.
 - The 10% commission rate is recorded consistently.
 - Portfolio scope: all commerce and financial behavior is simulation-only; no real-money operations, live payment credentials, paid services, or real vendor settlements are permitted.
 - No implementation scope was expanded.

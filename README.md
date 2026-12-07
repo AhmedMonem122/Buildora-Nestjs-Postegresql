@@ -226,8 +226,9 @@ npm run build
 
 ## Environment variables
 
-All variables are validated at startup. The application refuses to boot with an invalid
-configuration, so misconfiguration is caught immediately instead of failing later.
+All variables are validated at startup. The application refuses to boot with an invalid configuration.
+
+### Required (minimum)
 
 | Variable | Required | Default | Description |
 | --- | --- | --- | --- |
@@ -235,20 +236,73 @@ configuration, so misconfiguration is caught immediately instead of failing late
 | `PORT` | No | `3000` | Local HTTP port (ignored by Vercel) |
 | `API_PREFIX` | No | `api/v1` | Global route prefix |
 | `BODY_LIMIT` | No | `1mb` | Maximum JSON/urlencoded request body |
-| `DATABASE_URL` | **Yes** | — | Neon **pooled** connection string used by the API |
-| `DIRECT_URL` | No | `DATABASE_URL` | Neon **direct** connection used by Prisma Migrate |
-| `DATABASE_POOL_MAX` | No | `10` | Max pg pool connections per process. Use `1` on Vercel |
-| `CORS_ORIGINS` | No | dev origins | Comma-separated allowed origins. Empty in production = same-origin only |
-| `SWAGGER_ENABLED` | No | `true` outside production | Serves Swagger UI and OpenAPI JSON |
+| `DATABASE_URL` | **Yes** | — | PostgreSQL pooled connection string (Neon or compatible) |
+| `AUTH_JWT_SECRET` | **Yes** | — | JWT signing secret, at least 32 characters |
+
+### Application, HTTP, database, rate limiting
+
+| Variable | Required | Default | Description |
+| --- | --- | --- | --- |
+| `DIRECT_URL` | No | `DATABASE_URL` | Direct connection used by Prisma Migrate |
+| `DATABASE_POOL_MAX` | No | `10` | Max pg pool connections per process; use `1` on Vercel |
+| `CORS_ORIGINS` | No | dev origins | Comma-separated allowed browser origins |
+| `SWAGGER_ENABLED` | No | `true` outside production | Serves Swagger UI/OpenAPI |
 | `LOG_LEVEL` | No | `info` | `fatal`, `error`, `warn`, `info`, `debug`, `trace`, `silent` |
-| `RATE_LIMIT_WINDOW_MS` | No | `60000` | Length of the rate-limit window in milliseconds |
-| `RATE_LIMIT_MAX` | No | `100` | Maximum requests per client per window, per route |
+| `RATE_LIMIT_WINDOW_MS` | No | `60000` | Rate-limit window in ms |
+| `RATE_LIMIT_MAX` | No | `100` | Max requests per client per window per route |
 
-Upcoming stages add `JWT_*`, `BREVO_*`, `STRIPE_*`, and `SUPABASE_*` variables. They will
-be documented here when the corresponding module is implemented.
+### Authentication
 
-> **Secrets:** never commit `.env`. `.env.example` contains placeholders only. The Supabase
-> service role key and Stripe secret key must never be exposed to browser clients.
+| Variable | Required | Default | Description |
+| --- | --- | --- | --- |
+| `AUTH_EMAIL_VERIFICATION_TTL_HOURS` | No | `24` | Email verification token lifetime |
+| `AUTH_PASSWORD_RESET_TTL_MINUTES` | No | `30` | Password reset link lifetime |
+| `AUTH_FORGOT_PASSWORD_FLOOR_MS` | No | `750` | Forgot-password minimum delay |
+| `AUTH_FORGOT_PASSWORD_JITTER_MS` | No | `250` | Forgot-password jitter |
+| `ARGON2_MEMORY_KIB` | No | `19456` | Argon2id memory cost |
+| `ARGON2_TIME_COST` | No | `2` | Argon2id pass count |
+| `ARGON2_PARALLELISM` | No | `1` | Argon2id parallelism |
+| `AUTH_LOGIN_DUMMY_HASH` | No | built-in | Override dummy hash; must match Argon2 costs |
+| `AUTH_JWT_ISSUER` | No | `buildora` | JWT issuer |
+| `AUTH_JWT_AUDIENCE` | No | `buildora-api` | JWT audience |
+| `AUTH_ACCESS_TOKEN_TTL_SECONDS` | No | `900` | Access token TTL |
+| `AUTH_REFRESH_IDLE_TTL_DAYS` | No | `30` | Refresh idle TTL |
+| `AUTH_SESSION_ABSOLUTE_TTL_DAYS` | No | `90` | Session absolute TTL |
+| `AUTH_SESSION_TOUCH_INTERVAL_SECONDS` | No | `300` | Session touch interval |
+| `AUTH_MAX_SESSIONS_PER_USER` | No | `10` | Max concurrent sessions |
+| `AUTH_REVOKE_ALL_SESSIONS_ON_REUSE` | No | `false` | Revoke all sessions on token reuse |
+| `AUTH_REFRESH_COOKIE_ENABLED` | No | `true` outside prod | Enable refresh cookie |
+| `AUTH_REFRESH_COOKIE_NAME` | No | `buildora_refresh` | Refresh cookie name |
+| `AUTH_REFRESH_COOKIE_PATH` | No | `/api/v1/auth` | Refresh cookie path |
+| `AUTH_REFRESH_COOKIE_SAME_SITE` | No | `strict` | Cookie SameSite |
+| `AUTH_REFRESH_COOKIE_SECURE` | No | `true` | Cookie Secure flag |
+| `AUTH_CSRF_SECRET` | Conditional | — | Required in cookie mode; at least 32 chars |
+| `AUTH_TRUSTED_ORIGINS` | No | `http://localhost:5173` | Trusted origins |
+| `AUTH_RATE_LIMIT_STORE` | No | `memory` | `memory` or `postgres`; production requires `postgres` |
+| `AUTH_RATE_LIMIT_HASH_SECRET` | Conditional | — | Required for postgres store / production |
+
+### Web app, email, Supabase, Stripe, webhooks
+
+| Variable | Required | Default | Secret | Description |
+| --- | --- | --- | --- | --- |
+| `WEB_APP_URL` | No | `http://localhost:5173` | No | Web app origin for links |
+| `EMAIL_PROVIDER` | No | `console` | No | `console` (dev/test) or `brevo` |
+| `BREVO_API_KEY` | Conditional | — | Yes | Required when `EMAIL_PROVIDER=brevo` |
+| `EMAIL_FROM_ADDRESS` | Conditional | — | No | Required with Brevo |
+| `EMAIL_FROM_NAME` | No | `Buildora` | No | Sender display name |
+| `EMAIL_TIMEOUT_MS` | No | `5000` | No | Email request timeout |
+| `EMAIL_RETRY_ATTEMPTS` | No | `2` | No | Email retry attempts |
+| `EMAIL_RETRY_BASE_DELAY_MS` | No | `500` | No | Email retry base delay |
+| `SUPABASE_URL` | For storage/realtime | — | No | Supabase project URL (server-side) |
+| `SUPABASE_SERVICE_ROLE_KEY` | For storage/realtime | — | Yes | Server-only service role key; never expose to browser |
+| `SUPABASE_STORAGE_BUCKET` | For storage | `private` | No | Storage bucket name |
+| `STRIPE_SECRET_KEY` | Optional | — | Yes | Stripe Test Mode secret key (`sk_test_...`); live keys unsupported |
+| `STRIPE_PUBLISHABLE_KEY` | Optional | — | No | Stripe Test Mode publishable key (`pk_test_...`) |
+| `STRIPE_WEBHOOK_SECRET` | Optional | — | Yes | Stripe webhook signing secret |
+| `MOCK_WEBHOOK_SECRET` | Optional | — | Yes | Generic/mock webhook secret |
+| `BUILDORA_PROVISION_USER_ID` | Optional (script) | — | No | Existing ACTIVE verified user UUID for provisioning script |
+
+> Supabase and Stripe integrations are configuration-ready placeholders in this repository; the current payment provider remains mock-only and no Stripe SDK is wired. Do not claim them operational until configured and tested.
 
 ---
 
