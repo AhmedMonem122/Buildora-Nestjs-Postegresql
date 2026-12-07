@@ -1,7 +1,7 @@
 import type { PrismaService } from '../../infrastructure/database/prisma.service.js';
 import { JobQueueService } from './job-queue.service.js';
 
-function harness(prisma: any): JobQueueService {
+function harness(prisma: unknown): JobQueueService {
   return new JobQueueService(prisma as PrismaService);
 }
 

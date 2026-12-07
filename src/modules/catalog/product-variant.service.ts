@@ -4,7 +4,6 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { Prisma } from '../../generated/prisma/client.js';
 import { ERROR_CODES } from '../../common/constants/error-codes.js';
 import { PrismaService } from '../../infrastructure/database/prisma.service.js';
 import type { SetDefiningAttributesDto } from './dto/set-defining-attributes.dto.js';
@@ -131,7 +130,7 @@ export class ProductVariantService {
     if (!row) {
       throw this.variantNotFound();
     }
-    return toResponse(row as unknown as VariantRow);
+    return toResponse(row);
   }
 
   async create(productId: string, dto: CreateVariantDto): Promise<VariantResponseDto> {
@@ -231,7 +230,7 @@ export class ProductVariantService {
       include: { values: true },
     });
 
-    return toResponse(created as unknown as VariantRow);
+    return toResponse(created);
   }
 
   async update(productId: string, variantId: string, dto: CreateVariantDto): Promise<VariantResponseDto> {
@@ -313,7 +312,7 @@ export class ProductVariantService {
       include: { values: true },
     });
 
-    return toResponse(updated as unknown as VariantRow);
+    return toResponse(updated);
   }
 
   async setStatus(productId: string, variantId: string, status: 'ACTIVE' | 'INACTIVE'): Promise<VariantResponseDto> {
@@ -329,16 +328,16 @@ export class ProductVariantService {
       data: { status },
       include: { values: true },
     });
-    return toResponse(updated as unknown as VariantRow);
+    return toResponse(updated);
   }
 
-  private computeIdentityKey(definingIds: string[], valueMap: Map<string, any>): string {
+  private computeIdentityKey(definingIds: string[], valueMap: Map<string, { attributeId: string; textValue?: string | null; numberValue?: number | null; booleanValue?: boolean | null }>): string {
     if (definingIds.length === 0) {
       return '__default__';
     }
     return definingIds
       .map((attrId) => {
-        const v = valueMap.get(attrId);
+        const v = valueMap.get(attrId)!;
         let canonical = '';
         if (v.textValue !== undefined && v.textValue !== null) canonical = `t:${v.textValue}`;
         else if (v.numberValue !== undefined && v.numberValue !== null) canonical = `n:${v.numberValue}`;
@@ -349,7 +348,7 @@ export class ProductVariantService {
       .join('|');
   }
 
-  private validateValue(attr: any, v: any): void {
+  private validateValue(attr: { dataType: AttributeDataType; mode: AttributeMode; options?: { label: string }[] }, v: { textValue?: string | null; numberValue?: number | null; booleanValue?: boolean | null }): void {
     const { dataType, mode, options } = attr;
     // type checks
     if (dataType === AttributeDataType.TEXT) {
@@ -366,9 +365,9 @@ export class ProductVariantService {
     // mode checks
     if (mode === AttributeMode.PREDEFINED_ONLY || mode === AttributeMode.BOTH) {
       if (mode === AttributeMode.PREDEFINED_ONLY) {
-        const labels = (options ?? []).map((o: any) => o.label);
+        const labels = (options ?? []).map((o: { label: string }) => o.label);
         let candidate: string;
-        if (dataType === AttributeDataType.TEXT) candidate = v.textValue;
+        if (dataType === AttributeDataType.TEXT) candidate = v.textValue as string;
         else if (dataType === AttributeDataType.NUMBER) candidate = String(v.numberValue);
         else candidate = String(v.booleanValue);
         if (!labels.includes(candidate)) {

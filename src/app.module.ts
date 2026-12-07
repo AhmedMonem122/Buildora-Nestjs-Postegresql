@@ -26,6 +26,13 @@ import { StorageModule } from './modules/storage/storage.module.js';
 import { RealtimeModule } from './modules/realtime/realtime.module.js';
 import { MessagingModule } from './modules/messaging/messaging.module.js';
 import { RfqModule } from './modules/rfq/rfq.module.js';
+import { CartModule } from './modules/cart/cart.module.js';
+import { OrdersModule } from './modules/orders/orders.module.js';
+import { ShippingModule } from './modules/shipping/shipping.module.js';
+import { ReviewsModule } from './modules/reviews/reviews.module.js';
+import { CouponsModule } from './modules/coupons/coupons.module.js';
+import { PaymentsModule } from './modules/payments/payments.module.js';
+import { AdminModule } from './modules/admin/admin.module.js';
 
 const nodeEnvironment = process.env.NODE_ENV ?? 'development';
 
@@ -57,6 +64,13 @@ const nodeEnvironment = process.env.NODE_ENV ?? 'development';
     RealtimeModule,
     MessagingModule,
     RfqModule,
+    CartModule,
+    OrdersModule,
+    ShippingModule,
+    ReviewsModule,
+    CouponsModule,
+    PaymentsModule,
+    AdminModule,
   ],
   providers: [
     RateLimitService,

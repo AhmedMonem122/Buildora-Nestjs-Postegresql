@@ -91,8 +91,19 @@ export function configureApplication(
     }),
   );
 
-  app.useBodyParser('json', { limit: appConfig.bodyLimit });
-  app.useBodyParser('urlencoded', { limit: appConfig.bodyLimit, extended: true });
+  app.useBodyParser('json', {
+    limit: appConfig.bodyLimit,
+    verify: (req: unknown, _res: unknown, buf: Buffer) => {
+      (req as { rawBody?: Buffer }).rawBody = Buffer.from(buf);
+    },
+  } as never);
+  app.useBodyParser('urlencoded', {
+    limit: appConfig.bodyLimit,
+    extended: true,
+    verify: (req: unknown, _res: unknown, buf: Buffer) => {
+      (req as { rawBody?: Buffer }).rawBody = Buffer.from(buf);
+    },
+  } as never);
 
   if (httpConfig.corsOrigins.length > 0) {
     app.enableCors({

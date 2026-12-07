@@ -1,6 +1,5 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import type { PrismaService } from '../../infrastructure/database/prisma.service.js';
-import { EmailService } from '../../infrastructure/email/email.service.js';
 import { RealtimeService } from '../realtime/realtime.service.js';
 import { NotificationService } from '../notifications/notification.service.js';
 import type { CreateConversationDto } from './dto/create-conversation.dto.js';
@@ -153,7 +152,7 @@ export class MessagingService {
       },
     });
 
-    return toConversation(conversation as unknown as ConversationRow);
+    return toConversation(conversation);
   }
 
   async listConversations(userId: string): Promise<ConversationResponseDto[]> {
@@ -182,7 +181,7 @@ export class MessagingService {
           senderUserId: { not: userId },
         },
       });
-      result.push(toConversation(conv as unknown as ConversationRow, unread));
+      result.push(toConversation(conv, unread));
     }
 
     return result;
@@ -201,8 +200,8 @@ export class MessagingService {
     });
 
     return {
-      conversation: toConversation(conversation as unknown as ConversationRow),
-      participants: participants.map((p) => toParticipant(p as unknown as ParticipantRow)),
+      conversation: toConversation(conversation),
+      participants: participants.map((p) => toParticipant(p)),
     };
   }
 
@@ -215,7 +214,7 @@ export class MessagingService {
     await this.assertParticipant(userId, conversationId);
 
     const take = Math.min(Math.max(limit, 1), 100);
-    const where: any = { conversationId };
+    const where: Record<string, unknown> = { conversationId };
     if (cursor) {
       const cursorMsg = await this.prisma.message.findUnique({ where: { id: cursor } });
       if (cursorMsg) {
@@ -233,7 +232,6 @@ export class MessagingService {
     const page = hasMore ? rows.slice(0, take) : rows;
     page.reverse();
 
-    const nextCursor = hasMore && page.length > 0 ? page[0].id : null;
     // Actually cursor should be oldest in page? We'll set to first (oldest) id for next older page.
     // Keep simple: nextCursor = hasMore ? page[0].id : null (oldest fetched)
     return {
@@ -257,7 +255,7 @@ export class MessagingService {
         senderUserId: userId,
         senderVendorId: vendorId ?? null,
         body: dto.body ?? null,
-        attachments: dto.attachments === undefined ? undefined : (dto.attachments as any),
+        attachments: dto.attachments === undefined ? undefined : (dto.attachments as never),
       },
     });
 
@@ -290,9 +288,9 @@ export class MessagingService {
       });
     }
 
-    void this.realtimeService.publish(`conversation:${conversationId}`, 'message.created', toMessage(message as unknown as MessageRow));
+    void this.realtimeService.publish(`conversation:${conversationId}`, 'message.created', toMessage(message));
 
-    return toMessage(message as unknown as MessageRow);
+    return toMessage(message);
   }
 
   async markRead(userId: string, conversationId: string): Promise<void> {
@@ -308,6 +306,6 @@ export class MessagingService {
     await this.assertParticipant(userId, conversationId);
 
     const participants = await this.prisma.conversationParticipant.findMany({ where: { conversationId } });
-    return participants.map((p) => toParticipant(p as unknown as ParticipantRow));
+    return participants.map((p) => toParticipant(p));
   }
 }

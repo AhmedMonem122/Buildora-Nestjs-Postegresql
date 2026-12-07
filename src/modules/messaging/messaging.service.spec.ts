@@ -6,7 +6,7 @@ const userB = '22222222-2222-4222-8222-222222222222';
 const convId = '33333333-3333-4333-8333-333333333333';
 
 function harness(prisma: any, realtime: any = { notifyUser: vi.fn(), publish: vi.fn() }, notifications: any = { create: vi.fn() }): MessagingService {
-  return new MessagingService(prisma as PrismaService, realtime as any, notifications as any);
+  return new MessagingService(prisma as PrismaService, realtime, notifications);
 }
 
 describe('MessagingService', () => {
@@ -54,7 +54,7 @@ describe('MessagingService', () => {
     };
     const service = harness(prisma);
 
-    const result = await service.createConversation(userA, { participants: [{ userId: userB }] } as any);
+    const result = await service.createConversation(userA, { participants: [{ userId: userB }] });
     expect(result.id).toBe(convId);
   });
 
@@ -105,7 +105,7 @@ describe('MessagingService', () => {
     const realtime = { notifyUser: vi.fn(), publish: vi.fn() };
     const service = harness(prisma, realtime, notifications);
 
-    const result = await service.sendMessage(userA, convId, { body: 'hi' } as any);
+    const result = await service.sendMessage(userA, convId, { body: 'hi' });
     expect(result.id).toBe('m1');
     expect(notifications.create).toHaveBeenCalled();
   });

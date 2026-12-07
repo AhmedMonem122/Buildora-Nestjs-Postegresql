@@ -18,7 +18,7 @@ describe('RfqService', () => {
     };
     const service = harness(prisma);
 
-    const result = await service.createRequest(userA, { subject: 'Need pipes' } as any);
+    const result = await service.createRequest(userA, { subject: 'Need pipes' });
     expect(result.status).toBe('OPEN');
   });
 
@@ -58,7 +58,7 @@ describe('RfqService', () => {
     };
     const service = harness(prisma);
 
-    const result = await service.submitQuote(userB, rfqId, { vendorId, price: 10 } as any);
+    const result = await service.submitQuote(userB, rfqId, { vendorId, price: 10 });
     expect(result.id).toBe(quoteId);
   });
 

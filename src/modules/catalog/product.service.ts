@@ -77,7 +77,7 @@ export class ProductService {
         include: { additionalCategories: true },
       });
 
-      return toResponse(created as unknown as ProductRow);
+      return toResponse(created);
     } catch (error: unknown) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2003') {
         throw this.primaryCategoryInvalid();
@@ -105,7 +105,7 @@ export class ProductService {
       throw this.notFound();
     }
 
-    return toResponse(row as unknown as ProductRow);
+    return toResponse(row);
   }
 
   async update(id: string, dto: UpdateProductDto): Promise<ProductResponseDto> {
@@ -170,7 +170,7 @@ export class ProductService {
         include: { additionalCategories: true },
       });
 
-      return toResponse(updated as unknown as ProductRow);
+      return toResponse(updated);
     } catch (error: unknown) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') {
         throw this.notFound();
@@ -220,7 +220,7 @@ export class ProductService {
       where: { productId: id },
       include: { values: true },
     });
-    const activeVariants = variants.filter((v: any) => v.status === 'ACTIVE');
+    const activeVariants = variants.filter((v: { status: string }) => v.status === 'ACTIVE');
     if (activeVariants.length === 0) {
       throw this.publicationInvalid();
     }
@@ -229,9 +229,9 @@ export class ProductService {
       where: { categoryId: existing.primaryCategoryId, isRequired: true },
       select: { attributeId: true },
     });
-    const requiredIds = requiredAttrs.map((a: any) => a.attributeId);
+    const requiredIds = requiredAttrs.map((a: { attributeId: string }) => a.attributeId);
     for (const variant of activeVariants) {
-      const valueAttrIds = new Set((variant.values ?? []).map((val: any) => val.attributeId));
+      const valueAttrIds = new Set((variant.values ?? []).map((val: { attributeId: string }) => val.attributeId));
       for (const reqId of requiredIds) {
         if (!valueAttrIds.has(reqId)) {
           throw this.publicationInvalid();
@@ -245,7 +245,7 @@ export class ProductService {
       include: { additionalCategories: true },
     });
 
-    return toResponse(updated as unknown as ProductRow);
+    return toResponse(updated);
   }
 
   async archive(id: string): Promise<ProductResponseDto> {
@@ -268,7 +268,7 @@ export class ProductService {
       include: { additionalCategories: true },
     });
 
-    return toResponse(updated as unknown as ProductRow);
+    return toResponse(updated);
   }
 
   async restore(id: string): Promise<ProductResponseDto> {
@@ -291,7 +291,7 @@ export class ProductService {
       include: { additionalCategories: true },
     });
 
-    return toResponse(updated as unknown as ProductRow);
+    return toResponse(updated);
   }
 
   async addAdditionalCategory(productId: string, categoryId: string): Promise<ProductResponseDto> {

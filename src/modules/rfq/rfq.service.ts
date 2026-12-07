@@ -22,7 +22,7 @@ export class RfqService {
     return rfq;
   }
 
-  async listRequests(userId: string): Promise<any[]> {
+  async listRequests(userId: string): Promise<unknown[]> {
     return this.prisma.rfqRequest.findMany({
       where: { requesterUserId: userId },
       orderBy: [{ createdAt: 'desc' }],
@@ -30,7 +30,7 @@ export class RfqService {
     });
   }
 
-  async getRequest(userId: string, rfqId: string): Promise<any> {
+  async getRequest(userId: string, rfqId: string): Promise<unknown> {
     const rfq = await this.prisma.rfqRequest.findUnique({
       where: { id: rfqId },
       include: { quotes: true },

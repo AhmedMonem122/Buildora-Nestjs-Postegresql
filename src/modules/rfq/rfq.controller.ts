@@ -42,7 +42,7 @@ export class RfqController {
   @Get('requests')
   @ApiOperation({ summary: 'List my RFQ requests' })
   @ApiOkResponse({ description: 'RFQ requests' })
-  async list(@CurrentUser() user: AuthenticatedUser): Promise<any[]> {
+  async list(@CurrentUser() user: AuthenticatedUser): Promise<unknown[]> {
     return this.service.listRequests(user.userId);
   }
 
@@ -52,7 +52,7 @@ export class RfqController {
   async get(
     @CurrentUser() user: AuthenticatedUser,
     @Param('id', new ParseUUIDPipe({ version: 7 })) id: string,
-  ): Promise<any> {
+  ): Promise<unknown> {
     return this.service.getRequest(user.userId, id);
   }
 

@@ -193,6 +193,10 @@ model User {
   sentMessages            Message[]               @relation("MessageSender")
   rfqRequests             RfqRequest[]
   submittedRfqQuotes      RfqQuote[]              @relation("RfqQuoteSubmitter")
+  cart                    Cart?
+  orders                  Order[]
+  reviews                 Review[]
+  couponRedemptions       CouponRedemption[]
 
   @@index([status])
   @@map("users")
@@ -282,6 +286,9 @@ model Vendor {
   securityEvents SecurityEvent[]
   listings       VendorListing[]
   rfqQuotes      RfqQuote[]
+  vendorOrders   VendorOrder[]
+  orderItems     OrderItem[]
+  payouts        VendorPayout[]
 
   @@index([status])
   @@map("vendors")
@@ -664,6 +671,8 @@ model VendorListing {
   id        String             @id @default(uuid(7)) @db.Uuid
   vendorId  String             @map("vendor_id") @db.Uuid
   variantId String             @map("variant_id") @db.Uuid
+  price     Decimal            @db.Decimal(19, 4)
+  currency  String             @db.VarChar(3)
   status    VendorListingStatus @default(ACTIVE)
   createdAt DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt DateTime           @updatedAt @map("updated_at") @db.Timestamptz(3)
@@ -671,6 +680,8 @@ model VendorListing {
   vendor  Vendor          @relation(fields: [vendorId], references: [id], onDelete: Cascade)
   variant ProductVariant @relation(fields: [variantId], references: [id], onDelete: Restrict)
   inventory InventoryItem?
+  cartItems CartItem[]
+  orderItems OrderItem[]
 
   @@unique([vendorId, variantId])
   @@index([variantId])
@@ -847,4 +858,370 @@ model RateLimitCounter {
 
   @@index([windowExpiresAt], map: "rate_limit_counters_expires_at")
   @@map("rate_limit_counters")
+}
+
+// ---------------------------------------------------------------------------
+// Commerce: cart
+// ---------------------------------------------------------------------------
+
+model Cart {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  userId    String   @unique @map("user_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user  User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  items CartItem[]
+
+  @@map("carts")
+}
+
+model CartItem {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  cartId    String   @map("cart_id") @db.Uuid
+  listingId String   @map("listing_id") @db.Uuid
+  quantity  Int
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  cart    Cart          @relation(fields: [cartId], references: [id], onDelete: Cascade)
+  listing VendorListing @relation(fields: [listingId], references: [id], onDelete: Restrict)
+
+  @@unique([cartId, listingId])
+  @@index([listingId])
+  @@map("cart_items")
+}
+
+// ---------------------------------------------------------------------------
+// Commerce: orders
+// ---------------------------------------------------------------------------
+
+enum OrderStatus {
+  PENDING
+  CONFIRMED
+  COMPLETED
+  CANCELLED
+
+  @@map("order_status")
+}
+
+enum VendorOrderStatus {
+  PENDING
+  CONFIRMED
+  FULFILLED
+  CANCELLED
+
+  @@map("vendor_order_status")
+}
+
+model Order {
+  id             String      @id @default(uuid(7)) @db.Uuid
+  userId         String      @map("user_id") @db.Uuid
+  status         OrderStatus @default(PENDING)
+  currency       String      @db.VarChar(3)
+  productSubtotal Decimal    @map("product_subtotal") @db.Decimal(19, 4)
+  discountTotal  Decimal     @map("discount_total") @db.Decimal(19, 4)
+  shippingTotal  Decimal     @map("shipping_total") @db.Decimal(19, 4)
+  total          Decimal     @db.Decimal(19, 4)
+  couponId       String?     @map("coupon_id") @db.Uuid
+  couponCode     String?     @map("coupon_code") @db.VarChar(64)
+  createdAt      DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user         User          @relation(fields: [userId], references: [id], onDelete: Restrict)
+  items        OrderItem[]
+  vendorOrders VendorOrder[]
+  payments     Payment[]
+  paymentAttempts PaymentAttempt[]
+  refunds      Refund[]
+  couponRedemptions CouponRedemption[]
+
+  @@index([userId, createdAt])
+  @@index([status])
+  @@map("orders")
+}
+
+model OrderItem {
+  id            String   @id @default(uuid(7)) @db.Uuid
+  orderId       String   @map("order_id") @db.Uuid
+  vendorOrderId String?  @map("vendor_order_id") @db.Uuid
+  listingId     String   @map("listing_id") @db.Uuid
+  vendorId      String   @map("vendor_id") @db.Uuid
+  productName   String   @map("product_name") @db.VarChar(200)
+  quantity      Int
+  unitPrice     Decimal  @map("unit_price") @db.Decimal(19, 4)
+  discountAmount Decimal @map("discount_amount") @db.Decimal(19, 4)
+  lineTotal     Decimal  @map("line_total") @db.Decimal(19, 4)
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  order       Order        @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  vendorOrder VendorOrder? @relation(fields: [vendorOrderId], references: [id], onDelete: SetNull)
+  listing     VendorListing @relation(fields: [listingId], references: [id], onDelete: Restrict)
+  vendor      Vendor       @relation(fields: [vendorId], references: [id], onDelete: Restrict)
+  review      Review?
+
+  @@index([orderId])
+  @@index([vendorOrderId])
+  @@map("order_items")
+}
+
+model VendorOrder {
+  id              String            @id @default(uuid(7)) @db.Uuid
+  orderId         String            @map("order_id") @db.Uuid
+  vendorId        String            @map("vendor_id") @db.Uuid
+  status          VendorOrderStatus @default(PENDING)
+  productSubtotal Decimal           @map("product_subtotal") @db.Decimal(19, 4)
+  discountAmount  Decimal           @map("discount_amount") @db.Decimal(19, 4)
+  shippingFee     Decimal           @map("shipping_fee") @db.Decimal(19, 4)
+  commissionRate  Decimal           @map("commission_rate") @db.Decimal(19, 4)
+  commissionAmount Decimal          @map("commission_amount") @db.Decimal(19, 4)
+  vendorPayout    Decimal           @map("vendor_payout") @db.Decimal(19, 4)
+  total           Decimal           @db.Decimal(19, 4)
+  createdAt       DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime          @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  order    Order       @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  vendor   Vendor      @relation(fields: [vendorId], references: [id], onDelete: Restrict)
+  items    OrderItem[]
+  shipment Shipment?
+  payouts  VendorPayout[]
+
+  @@index([orderId])
+  @@index([vendorId, status])
+  @@map("vendor_orders")
+}
+
+// ---------------------------------------------------------------------------
+// Commerce: payments, refunds, shipments
+// ---------------------------------------------------------------------------
+
+enum PaymentStatus {
+  PENDING
+  PAID
+  FAILED
+  REFUNDED
+
+  @@map("payment_status")
+}
+
+enum PaymentAttemptStatus {
+  PENDING
+  SUCCEEDED
+  FAILED
+
+  @@map("payment_attempt_status")
+}
+
+enum RefundStatus {
+  PENDING
+  SUCCEEDED
+  FAILED
+
+  @@map("refund_status")
+}
+
+enum ShipmentStatus {
+  PENDING
+  SHIPPED
+  DELIVERED
+
+  @@map("shipment_status")
+}
+
+model Payment {
+  id                String        @id @default(uuid(7)) @db.Uuid
+  orderId           String        @map("order_id") @db.Uuid
+  provider          String        @db.VarChar(64)
+  status            PaymentStatus @default(PENDING)
+  amount            Decimal       @db.Decimal(19, 4)
+  currency          String        @db.VarChar(3)
+  providerPaymentId String?       @map("provider_payment_id") @db.VarChar(200)
+  idempotencyKey    String?       @unique @map("idempotency_key") @db.VarChar(128)
+  createdAt         DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  order    Order            @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  refunds  Refund[]
+  attempts PaymentAttempt[]
+
+  @@index([orderId])
+  @@index([providerPaymentId])
+  @@map("payments")
+}
+
+model PaymentAttempt {
+  id                String               @id @default(uuid(7)) @db.Uuid
+  paymentId         String               @map("payment_id") @db.Uuid
+  orderId           String               @map("order_id") @db.Uuid
+  provider          String               @db.VarChar(64)
+  status            PaymentAttemptStatus @default(PENDING)
+  amount            Decimal              @db.Decimal(19, 4)
+  currency          String               @db.VarChar(3)
+  idempotencyKey    String?              @unique @map("idempotency_key") @db.VarChar(128)
+  providerPaymentId String?              @map("provider_payment_id") @db.VarChar(200)
+  errorCode         String?              @map("error_code") @db.VarChar(64)
+  errorMessage      String?              @map("error_message") @db.VarChar(500)
+  createdAt         DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime             @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  payment Payment @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  order   Order   @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([paymentId])
+  @@index([orderId])
+  @@index([providerPaymentId])
+  @@map("payment_attempts")
+}
+
+model WebhookEvent {
+  id          String    @id @default(uuid(7)) @db.Uuid
+  provider    String    @db.VarChar(64)
+  eventId     String    @unique @map("event_id") @db.VarChar(200)
+  eventType   String    @map("event_type") @db.VarChar(120)
+  payloadHash String    @map("payload_hash") @db.VarChar(128)
+  status      String    @db.VarChar(32)
+  processedAt DateTime? @map("processed_at") @db.Timestamptz(3)
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([provider])
+  @@map("webhook_events")
+}
+
+model Refund {
+  id              String       @id @default(uuid(7)) @db.Uuid
+  paymentId       String       @map("payment_id") @db.Uuid
+  orderId         String       @map("order_id") @db.Uuid
+  amount          Decimal      @db.Decimal(19, 4)
+  status          RefundStatus @default(PENDING)
+  reason          String?      @db.VarChar(500)
+  providerRefundId String?     @map("provider_refund_id") @db.VarChar(200)
+  createdAt       DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime     @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  payment Payment @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  order   Order   @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([paymentId])
+  @@index([orderId])
+  @@map("refunds")
+}
+
+model Shipment {
+  id             String         @id @default(uuid(7)) @db.Uuid
+  vendorOrderId  String         @unique @map("vendor_order_id") @db.Uuid
+  status         ShipmentStatus @default(PENDING)
+  carrier        String?        @db.VarChar(120)
+  trackingNumber String?        @map("tracking_number") @db.VarChar(200)
+  shippedAt      DateTime?      @map("shipped_at") @db.Timestamptz(3)
+  deliveredAt    DateTime?      @map("delivered_at") @db.Timestamptz(3)
+  createdAt      DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  vendorOrder VendorOrder @relation(fields: [vendorOrderId], references: [id], onDelete: Cascade)
+
+  @@map("shipments")
+}
+
+// ---------------------------------------------------------------------------
+// Commerce: reviews
+// ---------------------------------------------------------------------------
+
+model Review {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  userId      String   @map("user_id") @db.Uuid
+  orderItemId String   @unique @map("order_item_id") @db.Uuid
+  rating      Int
+  comment     String?  @db.VarChar(2000)
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  orderItem OrderItem @relation(fields: [orderItemId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("reviews")
+}
+
+// ---------------------------------------------------------------------------
+// Commerce: coupons
+// ---------------------------------------------------------------------------
+
+enum CouponStatus {
+  ACTIVE
+  INACTIVE
+
+  @@map("coupon_status")
+}
+
+enum CouponDiscountType {
+  PERCENTAGE
+  FIXED_AMOUNT
+
+  @@map("coupon_discount_type")
+}
+
+model Coupon {
+  id             String             @id @default(uuid(7)) @db.Uuid
+  code           String             @unique @db.VarChar(64)
+  status         CouponStatus       @default(ACTIVE)
+  discountType   CouponDiscountType @map("discount_type")
+  discountValue  Decimal            @map("discount_value") @db.Decimal(19, 4)
+  maxRedemptions Int?               @map("max_redemptions")
+  redemptionCount Int               @default(0) @map("redemption_count")
+  startsAt       DateTime?          @map("starts_at") @db.Timestamptz(3)
+  endsAt         DateTime?          @map("ends_at") @db.Timestamptz(3)
+  createdAt      DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime           @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  redemptions CouponRedemption[]
+
+  @@index([status])
+  @@map("coupons")
+}
+
+model CouponRedemption {
+  id             String   @id @default(uuid(7)) @db.Uuid
+  couponId       String   @map("coupon_id") @db.Uuid
+  orderId        String   @map("order_id") @db.Uuid
+  userId         String   @map("user_id") @db.Uuid
+  discountAmount Decimal  @map("discount_amount") @db.Decimal(19, 4)
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  coupon Coupon @relation(fields: [couponId], references: [id], onDelete: Restrict)
+  order  Order  @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  user   User   @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@index([couponId])
+  @@index([userId])
+  @@map("coupon_redemptions")
+}
+
+// ---------------------------------------------------------------------------
+// Commerce: simulated payouts
+// ---------------------------------------------------------------------------
+
+enum VendorPayoutStatus {
+  PENDING
+  PROCESSING
+  SUCCEEDED
+  FAILED
+
+  @@map("vendor_payout_status")
+}
+
+model VendorPayout {
+  id            String             @id @default(uuid(7)) @db.Uuid
+  vendorId      String             @map("vendor_id") @db.Uuid
+  vendorOrderId String?            @map("vendor_order_id") @db.Uuid
+  amount        Decimal            @db.Decimal(19, 4)
+  currency      String             @db.VarChar(3)
+  status        VendorPayoutStatus @default(PENDING)
+  createdAt     DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime           @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  vendor      Vendor       @relation(fields: [vendorId], references: [id], onDelete: Restrict)
+  vendorOrder VendorOrder? @relation(fields: [vendorOrderId], references: [id], onDelete: SetNull)
+
+  @@index([vendorId, status])
+  @@map("vendor_payouts")
 }

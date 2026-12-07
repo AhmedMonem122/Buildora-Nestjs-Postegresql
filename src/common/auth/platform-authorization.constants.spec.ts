@@ -10,11 +10,16 @@ import {
 
 describe('platform authorization constants', () => {
   it('contains exactly the approved permission tuple', () => {
-    expect(RECOGNIZED_PLATFORM_PERMISSION_KEYS).toEqual(['platform.catalog.manage']);
+    expect(RECOGNIZED_PLATFORM_PERMISSION_KEYS).toEqual(['platform.catalog.manage', 'platform.admin.view', 'platform.admin.manage']);
   });
 
   it('recognizes the exact approved key', () => {
     expect(isRecognizedPlatformPermissionKey('platform.catalog.manage')).toBe(true);
+  });
+
+  it('recognizes approved admin keys', () => {
+    expect(isRecognizedPlatformPermissionKey('platform.admin.view')).toBe(true);
+    expect(isRecognizedPlatformPermissionKey('platform.admin.manage')).toBe(true);
   });
 
   it.each([

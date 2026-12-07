@@ -62,7 +62,7 @@ export class AttributeService {
         include: { options: { orderBy: [{ label: 'asc' }, { id: 'asc' }] } },
       });
 
-      return toResponse(created as unknown as AttributeRow);
+      return toResponse(created);
     } catch (error: unknown) {
       if (this.isUniqueViolation(error)) {
         throw this.nameConflict();
@@ -90,7 +90,7 @@ export class AttributeService {
       throw this.notFound();
     }
 
-    return toResponse(row as unknown as AttributeRow);
+    return toResponse(row);
   }
 
   async update(id: string, dto: UpdateAttributeDto): Promise<AttributeResponseDto> {
@@ -104,7 +104,7 @@ export class AttributeService {
         include: { options: { orderBy: [{ label: 'asc' }, { id: 'asc' }] } },
       });
 
-      return toResponse(updated as unknown as AttributeRow);
+      return toResponse(updated);
     } catch (error: unknown) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') {
         throw this.notFound();

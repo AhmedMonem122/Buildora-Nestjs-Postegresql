@@ -11,6 +11,12 @@ export class VendorListingResponseDto {
   @ApiProperty()
   variantId!: string;
 
+  @ApiProperty()
+  price!: number;
+
+  @ApiProperty()
+  currency!: string;
+
   @ApiProperty({ enum: VendorListingStatus })
   status!: VendorListingStatus;
 

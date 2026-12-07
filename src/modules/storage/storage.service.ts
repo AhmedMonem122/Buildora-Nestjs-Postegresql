@@ -2,6 +2,23 @@ import { BadRequestException, Injectable, ServiceUnavailableException } from '@n
 import { createClient } from '@supabase/supabase-js';
 import { randomUUID } from 'node:crypto';
 
+type SupabaseStorageClient = {
+  storage: {
+    from: (bucket: string) => {
+      upload: (
+        path: string,
+        body: unknown,
+        options: { contentType?: string; upsert?: boolean },
+      ) => Promise<{ error?: { message: string } | null }>;
+      createSignedUrl: (
+        path: string,
+        expiresInSeconds: number,
+      ) => Promise<{ error?: { message: string } | null; data?: { signedUrl?: string } | null }>;
+      remove: (paths: string[]) => Promise<{ error?: { message: string } | null }>;
+    };
+  };
+};
+
 const MAX_FILE_SIZE = 10 * 1024 * 1024;
 const ALLOWED_MIME = new Set<string>([
   'application/pdf',
@@ -13,17 +30,17 @@ const ALLOWED_MIME = new Set<string>([
 
 @Injectable()
 export class StorageService {
-  private readonly client: any;
+  private readonly client: SupabaseStorageClient | null;
   private readonly bucket: string;
 
   constructor() {
     const url = process.env.SUPABASE_URL;
     const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
     this.bucket = process.env.SUPABASE_STORAGE_BUCKET ?? 'private';
-    this.client = url && key ? createClient(url, key) : null;
+    this.client = url && key ? (createClient(url, key) as unknown as SupabaseStorageClient) : null;
   }
 
-  private ensureClient(): any {
+  private ensureClient(): SupabaseStorageClient {
     if (!this.client) {
       throw new ServiceUnavailableException({
         code: 'SERVICE_UNAVAILABLE',
@@ -47,7 +64,7 @@ export class StorageService {
     }
   }
 
-  async upload(userId: string, file: any): Promise<{ path: string }> {
+  async upload(userId: string, file: { buffer?: Buffer; size: number; mimetype: string; originalname?: string }): Promise<{ path: string }> {
     if (!file || !file.buffer) {
       throw new BadRequestException({ code: 'BAD_REQUEST', message: 'A file is required.' });
     }
@@ -75,6 +92,9 @@ export class StorageService {
   }
 
   async createSignedUrl(userId: string, storagePath: string, expiresInSeconds: number = 300): Promise<{ url: string }> {
+    if (!Number.isFinite(expiresInSeconds) || expiresInSeconds < 60 || expiresInSeconds > 3600) {
+      throw new BadRequestException({ code: 'BAD_REQUEST', message: 'Signed URL expiry must be between 60 and 3600 seconds.' });
+    }
     this.assertOwnership(userId, storagePath);
     const client = this.ensureClient();
 

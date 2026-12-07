@@ -14,7 +14,7 @@ function row(
   name: string,
   parentId: string | null,
   status: 'ACTIVE' | 'INACTIVE',
-) {
+): { id: string; name: string; parentId: string | null; status: 'ACTIVE' | 'INACTIVE' } {
   return { id, name, parentId, status };
 }
 
@@ -144,6 +144,7 @@ describe('CatalogService.findPublicCategories', () => {
 
     await service.findPublicCategories();
 
+    // eslint-disable-next-line @typescript-eslint/unbound-method
     expect(prisma.category.findMany).toHaveBeenCalledTimes(1);
   });
 });

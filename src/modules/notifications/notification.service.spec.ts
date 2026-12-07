@@ -2,7 +2,7 @@ import type { PrismaService } from '../../infrastructure/database/prisma.service
 import { NotificationService } from './notification.service.js';
 
 function harness(prisma: any, email: any = { sendNotification: vi.fn() }, realtime: any = { notifyUser: vi.fn() }): NotificationService {
-  return new NotificationService(prisma as PrismaService, email as any, realtime as any);
+  return new NotificationService(prisma as PrismaService, email, realtime);
 }
 
 describe('NotificationService', () => {

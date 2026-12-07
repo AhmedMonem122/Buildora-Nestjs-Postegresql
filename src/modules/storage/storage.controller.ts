@@ -4,11 +4,9 @@ import {
   Get,
   HttpCode,
   HttpStatus,
-  Param,
   Post,
   Query,
   UploadedFile,
-  UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
@@ -36,9 +34,12 @@ export class StorageController {
   @ApiCreatedResponse({ description: 'Storage path of the uploaded file' })
   async upload(
     @CurrentUser() user: AuthenticatedUser,
-    @UploadedFile() file: any,
+    @UploadedFile() file: unknown,
   ): Promise<{ path: string }> {
-    return this.service.upload(user.userId, file);
+    return this.service.upload(
+      user.userId,
+      file as { buffer?: Buffer; size: number; mimetype: string; originalname?: string },
+    );
   }
 
   @Get('signed-url')

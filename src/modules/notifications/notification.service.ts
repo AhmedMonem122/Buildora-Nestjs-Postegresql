@@ -53,7 +53,7 @@ export class NotificationService {
         type: input.type,
         title: input.title,
         body: input.body ?? null,
-        data: input.data === undefined ? undefined : (input.data as any),
+        data: input.data === undefined ? undefined : (input.data as never),
       },
     });
 
@@ -66,9 +66,9 @@ export class NotificationService {
       });
     }
 
-    void this.realtimeService.notifyUser(input.userId, 'notification.created', toResponse(row as unknown as NotificationRow));
+    void this.realtimeService.notifyUser(input.userId, 'notification.created', toResponse(row));
 
-    return toResponse(row as unknown as NotificationRow);
+    return toResponse(row);
   }
 
   async list(userId: string): Promise<NotificationResponseDto[]> {
@@ -94,7 +94,7 @@ export class NotificationService {
       data: { readAt: existing.readAt ?? new Date() },
     });
 
-    return toResponse(updated as unknown as NotificationRow);
+    return toResponse(updated);
   }
 
   async markAllRead(userId: string): Promise<void> {

@@ -62,7 +62,7 @@ export class PlatformAuthorizationService {
         return denied('NO_PLATFORM_ROLE');
       }
 
-      // OR semantics: any assigned role with the exact persisted grant is enough.
+      // OR semantics: unknown assigned role with the exact persisted grant is enough.
       const grant = await this.prisma.userPlatformRole.findFirst({
         where: {
           userId,

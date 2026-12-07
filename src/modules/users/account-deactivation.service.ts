@@ -139,14 +139,14 @@ export class AccountDeactivationService {
       }
 
       // F2: the mutex is unconditional; the guard applies when the departing
-      // user is one of the active holders of platform.role.manage.
+      // user is one of the active holders of platform.admin.manage.
       const adminRoles = await tx.$queryRaw<Array<{ id: string }>>`
         SELECT id FROM platform_roles
         WHERE id IN (
           SELECT prp.platform_role_id
           FROM platform_role_permissions prp
           JOIN platform_permissions pp ON pp.id = prp.platform_permission_id
-          WHERE pp.key = 'platform.role.manage'
+          WHERE pp.key = 'platform.admin.manage'
         )
         ORDER BY id
         FOR UPDATE

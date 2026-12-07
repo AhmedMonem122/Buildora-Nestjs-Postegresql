@@ -1,4 +1,3 @@
-import { Prisma } from '../../generated/prisma/client.js';
 import { ProductStatus } from '../../generated/prisma/enums.js';
 import type { PrismaService } from '../../infrastructure/database/prisma.service.js';
 import { ProductService } from './product.service.js';
@@ -7,7 +6,7 @@ const idA = '11111111-1111-4111-8111-111111111111';
 const idB = '22222222-2222-4222-8222-222222222222';
 const idC = '33333333-3333-4333-8333-333333333333';
 
-function harness(prisma: any): ProductService {
+function harness(prisma: unknown): ProductService {
   return new ProductService(prisma as PrismaService);
 }
 

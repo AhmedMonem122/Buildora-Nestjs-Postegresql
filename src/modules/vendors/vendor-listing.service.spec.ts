@@ -8,7 +8,7 @@ const vendorB = '22222222-2222-4222-8222-222222222222';
 const variantId = '33333333-3333-4333-8333-333333333333';
 const listingId = '44444444-4444-4444-8444-444444444444';
 
-function harness(prisma: any): VendorListingService {
+function harness(prisma: unknown): VendorListingService {
   return new VendorListingService(prisma as PrismaService);
 }
 
@@ -23,7 +23,7 @@ describe('VendorListingService', () => {
     };
     const service = harness(prisma);
 
-    await expect(service.create(vendorA, { variantId })).rejects.toMatchObject({
+    await expect(service.create(vendorA, { variantId, price: 10, currency: 'USD' })).rejects.toMatchObject({
       response: { code: 'PRODUCT_NOT_FOUND' },
     });
   });
@@ -44,7 +44,7 @@ describe('VendorListingService', () => {
     };
     const service = harness(prisma);
 
-    const result = await service.create(vendorA, { variantId });
+    const result = await service.create(vendorA, { variantId, price: 10, currency: 'USD' });
     expect(result.id).toBe(listingId);
     expect(result.vendorId).toBe(vendorA);
   });
@@ -56,7 +56,7 @@ describe('VendorListingService', () => {
     };
     const service = harness(prisma);
 
-    await expect(service.create(vendorA, { variantId })).rejects.toMatchObject({
+    await expect(service.create(vendorA, { variantId, price: 10, currency: 'USD' })).rejects.toMatchObject({
       response: { code: 'VENDOR_LISTING_CONFLICT' },
     });
   });

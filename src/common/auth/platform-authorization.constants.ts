@@ -4,7 +4,11 @@ import type { PlatformAuthorizationRequirement } from './platform-authorization.
  * Code-level recognition only. These strings are not catalog rows, and this
  * module never creates, seeds, inserts, or upserts permission records.
  */
-export const RECOGNIZED_PLATFORM_PERMISSION_KEYS = ['platform.catalog.manage'] as const;
+export const RECOGNIZED_PLATFORM_PERMISSION_KEYS = [
+  'platform.catalog.manage',
+  'platform.admin.view',
+  'platform.admin.manage',
+] as const;
 
 export type RecognizedPlatformPermissionKey = (typeof RECOGNIZED_PLATFORM_PERMISSION_KEYS)[number];
 

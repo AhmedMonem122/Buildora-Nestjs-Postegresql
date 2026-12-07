@@ -1,10 +1,8 @@
 import {
   BadRequestException,
-  ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { Prisma } from '../../generated/prisma/client.js';
 import { ERROR_CODES } from '../../common/constants/error-codes.js';
 import { PrismaService } from '../../infrastructure/database/prisma.service.js';
 import type { SetInventoryDto } from './dto/set-inventory.dto.js';
@@ -57,7 +55,7 @@ export class InventoryService {
       throw this.notFound();
     }
 
-    return toResponse(row as unknown as InventoryRow);
+    return toResponse(row);
   }
 
   async set(vendorId: string, listingId: string, dto: SetInventoryDto): Promise<InventoryResponseDto> {
@@ -75,14 +73,14 @@ export class InventoryService {
 
       let row: InventoryRow;
       if (existing) {
-        row = (await tx.inventoryItem.update({
+        row = await tx.inventoryItem.update({
           where: { listingId },
           data: { quantity: dto.quantity },
-        })) as unknown as InventoryRow;
+        });
       } else {
-        row = (await tx.inventoryItem.create({
+        row = await tx.inventoryItem.create({
           data: { listingId, quantity: dto.quantity, reserved: 0 },
-        })) as unknown as InventoryRow;
+        });
       }
 
       return toResponse(row);
@@ -103,9 +101,9 @@ export class InventoryService {
         if (dto.delta < 0) {
           throw this.invalid('Cannot reduce stock below zero.');
         }
-        const created = (await tx.inventoryItem.create({
+        const created = await tx.inventoryItem.create({
           data: { listingId, quantity: dto.delta, reserved: 0 },
-        })) as unknown as InventoryRow;
+        });
         return toResponse(created);
       }
 
@@ -117,10 +115,10 @@ export class InventoryService {
         throw this.invalid('Quantity cannot be negative.');
       }
 
-      const updated = (await tx.inventoryItem.update({
+      const updated = await tx.inventoryItem.update({
         where: { listingId },
         data: { quantity: nextQuantity },
-      })) as unknown as InventoryRow;
+      });
 
       return toResponse(updated);
     });

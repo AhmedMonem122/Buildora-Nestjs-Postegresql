@@ -1,14 +1,23 @@
 import { Injectable } from '@nestjs/common';
 import { createClient } from '@supabase/supabase-js';
 
+type RealtimeChannel = {
+  send: (message: unknown) => Promise<unknown>;
+};
+
+type RealtimeClient = {
+  channel: (name: string) => RealtimeChannel;
+  removeChannel: (channel: RealtimeChannel) => void;
+};
+
 @Injectable()
 export class RealtimeService {
-  private readonly client: any;
+  private readonly client: RealtimeClient | null;
 
   constructor() {
     const url = process.env.SUPABASE_URL;
     const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
-    this.client = url && key ? createClient(url, key) : null;
+    this.client = url && key ? (createClient(url, key) as unknown as RealtimeClient) : null;
   }
 
   async publish(channel: string, event: string, payload: unknown): Promise<void> {

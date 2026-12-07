@@ -14,6 +14,8 @@ interface ListingRow {
   id: string;
   vendorId: string;
   variantId: string;
+  price: unknown;
+  currency: string;
   status: string;
   createdAt: Date;
   updatedAt: Date;
@@ -24,6 +26,8 @@ function toResponse(row: ListingRow): VendorListingResponseDto {
     id: row.id,
     vendorId: row.vendorId,
     variantId: row.variantId,
+    price: Number(row.price),
+    currency: row.currency,
     status: row.status as VendorListingResponseDto['status'],
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
@@ -48,11 +52,13 @@ export class VendorListingService {
         data: {
           vendorId,
           variantId: dto.variantId,
+          price: dto.price,
+          currency: dto.currency,
           status: 'ACTIVE',
         },
       });
 
-      return toResponse(created as unknown as ListingRow);
+      return toResponse(created);
     } catch (error: unknown) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
         throw this.conflict();
@@ -82,7 +88,7 @@ export class VendorListingService {
       throw this.notFound();
     }
 
-    return toResponse(row as unknown as ListingRow);
+    return toResponse(row);
   }
 
   async updateStatus(
@@ -103,7 +109,7 @@ export class VendorListingService {
       data: { status: dto.status },
     });
 
-    return toResponse(updated as unknown as ListingRow);
+    return toResponse(updated);
   }
 
   async remove(vendorId: string, listingId: string): Promise<void> {

@@ -24,7 +24,7 @@ export class JobQueueService {
     const job = await this.prisma.backgroundJob.create({
       data: {
         type: input.type,
-        payload: input.payload === undefined ? undefined : (input.payload as any),
+        payload: input.payload === undefined ? undefined : (input.payload as never),
         runAt: input.runAt ?? new Date(),
         maxAttempts: input.maxAttempts ?? 3,
         status: 'PENDING',
