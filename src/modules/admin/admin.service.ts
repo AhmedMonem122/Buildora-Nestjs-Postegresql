@@ -1,6 +1,23 @@
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../infrastructure/database/prisma.service.js';
 
+const SAFE_USER_SELECT = {
+  id: true,
+  email: true,
+  firstName: true,
+  lastName: true,
+  phone: true,
+  avatarUrl: true,
+  status: true,
+  emailVerifiedAt: true,
+  deactivatedAt: true,
+  suspendedAt: true,
+  passwordChangedAt: true,
+  lastLoginAt: true,
+  createdAt: true,
+  updatedAt: true,
+} as const;
+
 @Injectable()
 export class AdminService {
   constructor(private readonly prisma: PrismaService) {}
@@ -39,7 +56,10 @@ export class AdminService {
   }
 
   async getUser(id: string): Promise<unknown> {
-    const user = await this.prisma.user.findUnique({ where: { id } });
+    const user = await this.prisma.user.findUnique({
+      where: { id },
+      select: SAFE_USER_SELECT,
+    });
     if (!user) throw new NotFoundException('User not found.');
     return user;
   }
@@ -51,6 +71,7 @@ export class AdminService {
     const updated = await this.prisma.user.update({
       where: { id: userId },
       data: { status: 'SUSPENDED', suspendedAt: now },
+      select: SAFE_USER_SELECT,
     });
     await this.prisma.session.updateMany({ where: { userId, revokedAt: null }, data: { revokedAt: now, revokedReason: 'ADMIN_ACTION' } });
     await this.prisma.securityEvent.create({
@@ -60,12 +81,13 @@ export class AdminService {
   }
 
   async reactivateUser(actorUserId: string, userId: string): Promise<unknown> {
-    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    const user = await this.prisma.user.findUnique({ where: { id: userId }, select: { status: true } });
     if (!user) throw new NotFoundException('User not found.');
     if (user.status !== 'SUSPENDED') throw new ConflictException('Only suspended accounts can be reactivated.');
     const updated = await this.prisma.user.update({
       where: { id: userId },
       data: { status: 'ACTIVE', suspendedAt: null },
+      select: SAFE_USER_SELECT,
     });
     await this.prisma.securityEvent.create({
       data: { type: 'USER_REACTIVATED', actorUserId, subjectUserId: userId },
@@ -85,7 +107,7 @@ export class AdminService {
       include: { user: { select: { status: true } } },
     });
     const activeHolders = holders.filter((h) => h.user.status === 'ACTIVE');
-    const targetIsHolder = holders.some((h) => h.userId === userId);
+    const targetIsHolder = activeHolders.some((h) => h.userId === userId);
     if (targetIsHolder && activeHolders.length <= 1) {
       throw new ConflictException('Cannot suspend the last active platform administrator.');
     }

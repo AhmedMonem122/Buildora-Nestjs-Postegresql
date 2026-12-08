@@ -199,6 +199,38 @@ describe('AccountDeactivationService', () => {
     expect(client(harness.tx).user.updateMany).not.toHaveBeenCalled();
   });
 
+  it('allows deactivation when another eligible active admin remains', async () => {
+    const harness = buildService({
+      adminRoleIds: ['admin-role-id'],
+      adminGuard: [{ departingIsAdmin: true, remainingAdmins: 1 }],
+    });
+
+    await expect(harness.service.deactivate('user-id', { currentPassword })).resolves.toBeUndefined();
+    expect(client(harness.tx).user.updateMany).toHaveBeenCalled();
+  });
+
+  it('does not treat an unrelated permission as satisfying the invariant', async () => {
+    const harness = buildService({
+      adminRoleIds: [],
+      adminGuard: [{ departingIsAdmin: false, remainingAdmins: 0 }],
+    });
+
+    await expect(harness.service.deactivate('user-id', { currentPassword })).resolves.toBeUndefined();
+    expect(client(harness.tx).user.updateMany).toHaveBeenCalled();
+  });
+
+  it('does not count inactive or suspended holders as eligible admins', async () => {
+    const harness = buildService({
+      adminRoleIds: ['admin-role-id'],
+      adminGuard: [{ departingIsAdmin: true, remainingAdmins: 0 }],
+    });
+
+    await expect(harness.service.deactivate('user-id', { currentPassword })).rejects.toMatchObject({
+      status: 409,
+      response: expect.objectContaining({ code: 'LAST_PLATFORM_ADMIN' }),
+    });
+  });
+
   it.each([
     ['SUSPENDED', 403, 'ACCOUNT_SUSPENDED'],
     ['INACTIVE', 401, 'SESSION_REVOKED'],
