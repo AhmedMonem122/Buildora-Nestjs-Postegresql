@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import type { PrismaService } from '../../infrastructure/database/prisma.service.js';
+import { PrismaService } from '../../infrastructure/database/prisma.service.js';
 
 export type JobHandler = (payload: unknown) => Promise<void>;
 

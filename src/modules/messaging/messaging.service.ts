@@ -1,5 +1,5 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
-import type { PrismaService } from '../../infrastructure/database/prisma.service.js';
+import { PrismaService } from '../../infrastructure/database/prisma.service.js';
 import { RealtimeService } from '../realtime/realtime.service.js';
 import { NotificationService } from '../notifications/notification.service.js';
 import type { CreateConversationDto } from './dto/create-conversation.dto.js';

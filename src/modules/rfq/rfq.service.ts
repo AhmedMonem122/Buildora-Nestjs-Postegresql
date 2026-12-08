@@ -1,6 +1,6 @@
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '../../generated/prisma/client.js';
-import type { PrismaService } from '../../infrastructure/database/prisma.service.js';
+import { PrismaService } from '../../infrastructure/database/prisma.service.js';
 import type { CreateRfqDto } from './dto/create-rfq.dto.js';
 import type { SubmitQuoteDto } from './dto/submit-quote.dto.js';
 

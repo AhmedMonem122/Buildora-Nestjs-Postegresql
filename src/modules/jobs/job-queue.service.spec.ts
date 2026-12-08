@@ -1,5 +1,8 @@
-import type { PrismaService } from '../../infrastructure/database/prisma.service.js';
+import { Test } from '@nestjs/testing';
+import { PrismaModule } from '../../infrastructure/database/prisma.module.js';
+import { PrismaService } from '../../infrastructure/database/prisma.service.js';
 import { JobQueueService } from './job-queue.service.js';
+import { JobsModule } from './jobs.module.js';
 
 function harness(prisma: unknown): JobQueueService {
   return new JobQueueService(prisma as PrismaService);
@@ -76,5 +79,27 @@ describe('JobQueueService', () => {
 
     const result = await service.processPending();
     expect(result.failed).toBe(1);
+  });
+});
+
+describe('JobsModule dependency injection', () => {
+  it('resolves JobQueueService through the NestJS module context', async () => {
+    const moduleRef = await Test.createTestingModule({
+      imports: [JobsModule, PrismaModule],
+    })
+      .overrideProvider(PrismaService)
+      .useValue({
+        backgroundJob: {
+          create: vi.fn(),
+          findMany: vi.fn(),
+          updateMany: vi.fn(),
+          update: vi.fn(),
+        },
+      })
+      .compile();
+
+    const service = moduleRef.get(JobQueueService);
+    expect(service).toBeInstanceOf(JobQueueService);
+    await moduleRef.close();
   });
 });

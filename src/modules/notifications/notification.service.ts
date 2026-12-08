@@ -1,5 +1,5 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
-import type { PrismaService } from '../../infrastructure/database/prisma.service.js';
+import { PrismaService } from '../../infrastructure/database/prisma.service.js';
 import { EmailService } from '../../infrastructure/email/email.service.js';
 import { RealtimeService } from '../realtime/realtime.service.js';
 import type { NotificationResponseDto } from './dto/notification-response.dto.js';
