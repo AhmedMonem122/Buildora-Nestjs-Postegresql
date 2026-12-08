@@ -1,10 +1,19 @@
-import { BadRequestException, Body, Controller, Param, ParseUUIDPipe, Post, Req } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Param, ParseUUIDPipe, Post, Req, UseGuards } from '@nestjs/common';
 import type { Request } from 'express';
-import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import {
+  ApiBearerAuth,
+  ApiOperation,
+  ApiTags,
+  ApiResponse,
+} from '@nestjs/swagger';
 import { CurrentUser } from '../../common/auth/current-user.decorator.js';
 import { Public } from '../../common/decorators/public.decorator.js';
 import type { AuthenticatedUser } from '../../common/auth/authenticated-user.interface.js';
+import { PlatformAuthorizationGuard } from '../../common/auth/platform-authorization.guard.js';
+import { RequirePlatformPermission } from '../../common/decorators/require-platform-permission.decorator.js';
 import { PaymentsService } from './payments.service.js';
+import { CapturePaymentDto } from './dto/capture-payment.dto.js';
+import { RefundPaymentDto } from './dto/refund-payment.dto.js';
 
 @ApiTags('Payments')
 @ApiBearerAuth()
@@ -13,28 +22,44 @@ export class PaymentsController {
   constructor(private readonly service: PaymentsService) {}
 
   @Post('orders/:orderId/capture')
-  @ApiOperation({ summary: 'Capture (mock) payment for an order' })
+  @ApiOperation({ summary: 'Capture or create a payment for an order' })
+  @ApiResponse({ status: 200, description: 'Payment captured (mock) or PaymentIntent created (Stripe).' })
+  @ApiResponse({ status: 201, description: 'Payment captured (mock) or PaymentIntent created (Stripe).' })
   async capture(
     @CurrentUser() user: AuthenticatedUser,
     @Param('orderId', new ParseUUIDPipe({ version: 7 })) orderId: string,
-    @Body() body?: { idempotencyKey?: string },
+    @Body() body?: CapturePaymentDto,
   ): Promise<unknown> {
     return this.service.capture(user.userId, orderId, body?.idempotencyKey);
   }
 
   @Post('orders/:orderId/refund')
   @ApiOperation({ summary: 'Refund an order (full refund)' })
+  @ApiResponse({ status: 200, description: 'Refund completed or already exists.' })
+  @ApiResponse({ status: 201, description: 'Refund completed or already exists.' })
   async refund(
     @CurrentUser() user: AuthenticatedUser,
     @Param('orderId', new ParseUUIDPipe({ version: 7 })) orderId: string,
-    @Body() body?: { idempotencyKey?: string; reason?: string },
+    @Body() body?: RefundPaymentDto,
   ): Promise<unknown> {
     return this.service.refund(user.userId, orderId, body?.reason, body?.idempotencyKey);
   }
 
+  @UseGuards(PlatformAuthorizationGuard)
+  @Post('refunds/:refundId/reconcile')
+  @RequirePlatformPermission('platform.admin.manage')
+  @ApiOperation({ summary: 'Reconcile an uncertain (PENDING) Stripe refund (platform admin only)' })
+  @ApiResponse({ status: 200, description: 'Refund reconciled or already resolved.' })
+  async reconcileRefund(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('refundId', new ParseUUIDPipe({ version: 7 })) refundId: string,
+  ): Promise<unknown> {
+    return this.service.reconcileRefund(user.userId, refundId);
+  }
+
   @Public()
   @Post('webhooks/:provider')
-  @ApiOperation({ summary: 'Process a payment provider webhook' })
+  @ApiOperation({ summary: 'Process a payment provider webhook (generic/mock)' })
   async webhook(
     @Param('provider') provider: string,
     @Req() req: Request,

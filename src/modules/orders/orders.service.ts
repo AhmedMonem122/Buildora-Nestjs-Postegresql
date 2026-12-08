@@ -1,7 +1,10 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '../../generated/prisma/client.js';
 import type { Coupon } from '../../generated/prisma/client.js';
+import { ConfigService } from '@nestjs/config';
+import type { PaymentConfig } from '../../config/configuration.js';
 import { PrismaService } from '../../infrastructure/database/prisma.service.js';
+import { PaymentsService } from '../payments/payments.service.js';
 
 const COMMISSION_RATE = new Prisma.Decimal('0.1');
 
@@ -11,12 +14,16 @@ function toDecimal(value: number | string | Prisma.Decimal): Prisma.Decimal {
 }
 
 function minor(value: Prisma.Decimal | number | string): number {
-  return Math.round(Number(value) * 100);
+  return new Prisma.Decimal(value).mul(100).round().toNumber();
 }
 
 @Injectable()
 export class OrdersService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly configService: ConfigService,
+    private readonly paymentsService: PaymentsService,
+  ) {}
 
   async checkout(userId: string, dto: { couponCode?: string; shippingFees?: { vendorId: string; amount: number }[] }): Promise<unknown> {
     return this.prisma.$transaction(async (tx) => {
@@ -247,7 +254,7 @@ export class OrdersService {
       await tx.payment.create({
         data: {
           orderId: order.id,
-          provider: 'mock',
+          provider: this.configService.getOrThrow<PaymentConfig>('payment').provider,
           status: 'PENDING',
           amount: toDecimal(total),
           currency,
@@ -279,36 +286,60 @@ export class OrdersService {
   }
 
   async cancelOrder(userId: string, orderId: string): Promise<unknown> {
-    return this.prisma.$transaction(async (tx) => {
-      const order = await tx.order.findFirst({
-        where: { id: orderId, userId },
-        include: { vendorOrders: { include: { shipment: true } }, items: true, payments: true },
-      });
-      if (!order) throw new NotFoundException('Order not found.');
-      if (order.status === 'CANCELLED') return order;
-      if (order.status === 'COMPLETED') throw new BadRequestException('Completed orders cannot be cancelled.');
+    const order = await this.prisma.order.findFirst({
+      where: { id: orderId, userId },
+      include: { vendorOrders: { include: { shipment: true } }, items: true, payments: true },
+    });
+    if (!order) throw new NotFoundException('Order not found.');
+    if (order.status === 'CANCELLED') return order;
+    if (order.status === 'COMPLETED') throw new BadRequestException('Completed orders cannot be cancelled.');
 
-      const shipmentStarted = order.vendorOrders.some(
-        (vo) => vo.shipment && (vo.shipment.status === 'SHIPPED' || vo.shipment.status === 'DELIVERED'),
-      );
-      if (shipmentStarted) {
-        throw new BadRequestException('Cancellation is unavailable after shipment starts.');
-      }
+    const shipmentStarted = order.vendorOrders.some(
+      (vo) => vo.shipment && (vo.shipment.status === 'SHIPPED' || vo.shipment.status === 'DELIVERED'),
+    );
+    if (shipmentStarted) {
+      throw new BadRequestException('Cancellation is unavailable after shipment starts.');
+    }
+
+    const paidStripePayment = order.payments.find((p) => p.status === 'PAID' && p.provider === 'stripe');
+    if (paidStripePayment) {
+      if (!this.paymentsService) throw new BadRequestException('Payment service is unavailable.');
+      await this.paymentsService.refund(userId, orderId, 'Order cancelled before shipment.');
+      return this.prisma.order.findUnique({
+        where: { id: orderId },
+        include: { items: true, vendorOrders: true, payments: { include: { refunds: true } } },
+      });
+    }
+
+    return this.prisma.$transaction(async (tx) => {
+      let refundReused = false;
 
       if (order.status === 'CONFIRMED') {
         const payment = order.payments.find((p) => p.status === 'PAID');
         if (payment) {
           const existingRefund = await tx.refund.findFirst({ where: { orderId } });
-          if (!existingRefund) {
-            await tx.refund.create({
-              data: {
-                paymentId: payment.id,
-                orderId,
-                amount: payment.amount,
-                status: 'SUCCEEDED',
-                reason: 'Order cancelled before shipment.',
-              },
-            });
+          if (existingRefund) {
+            refundReused = true;
+          } else {
+            try {
+              await tx.refund.create({
+                data: {
+                  paymentId: payment.id,
+                  orderId,
+                  amount: payment.amount,
+                  status: 'SUCCEEDED',
+                  reason: 'Order cancelled before shipment.',
+                },
+              });
+            } catch (error) {
+              if (error && (error as { code?: string }).code === 'P2002') {
+                const latest = await tx.refund.findFirst({ where: { orderId } });
+                if (!latest) throw error;
+                refundReused = true;
+              } else {
+                throw error;
+              }
+            }
           }
           await tx.payment.update({ where: { id: payment.id }, data: { status: 'REFUNDED' } });
         }
@@ -319,11 +350,13 @@ export class OrdersService {
       await tx.order.update({ where: { id: orderId }, data: { status: 'CANCELLED' } });
       await tx.vendorOrder.updateMany({ where: { orderId }, data: { status: 'CANCELLED' } });
 
-      for (const item of order.items) {
-        const inv = await tx.inventoryItem.findUnique({ where: { listingId: item.listingId } });
-        if (inv) {
-          const next = Math.max(0, inv.reserved - item.quantity);
-          await tx.inventoryItem.update({ where: { listingId: item.listingId }, data: { reserved: next } });
+      if (!refundReused) {
+        for (const item of order.items) {
+          const inv = await tx.inventoryItem.findUnique({ where: { listingId: item.listingId } });
+          if (inv) {
+            const next = Math.max(0, inv.reserved - item.quantity);
+            await tx.inventoryItem.update({ where: { listingId: item.listingId }, data: { reserved: next } });
+          }
         }
       }
 

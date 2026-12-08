@@ -1,4 +1,4 @@
-import { BadRequestException, ValidationPipe } from '@nestjs/common';
+import { BadRequestException, RequestMethod, ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { ValidationError } from 'class-validator';
 import type { NestExpressApplication } from '@nestjs/platform-express';
@@ -116,7 +116,9 @@ export function configureApplication(
     });
   }
 
-  app.setGlobalPrefix(appConfig.apiPrefix);
+  app.setGlobalPrefix(appConfig.apiPrefix, {
+    exclude: [{ path: 'stripe/webhook', method: RequestMethod.POST }],
+  });
 
   app.useGlobalPipes(
     new ValidationPipe({

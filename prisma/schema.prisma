@@ -1044,6 +1044,8 @@ model Payment {
   refunds  Refund[]
   attempts PaymentAttempt[]
 
+  @@unique([providerPaymentId])
+
   @@index([orderId])
   @@index([providerPaymentId])
   @@map("payments")
@@ -1101,6 +1103,7 @@ model Refund {
   payment Payment @relation(fields: [paymentId], references: [id], onDelete: Cascade)
   order   Order   @relation(fields: [orderId], references: [id], onDelete: Cascade)
 
+  @@unique([orderId])
   @@index([paymentId])
   @@index([orderId])
   @@map("refunds")
