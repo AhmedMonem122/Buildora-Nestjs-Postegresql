@@ -113,10 +113,18 @@ export interface AuthConfig {
   rateLimitHashSecret?: string;
 }
 
+export interface PaymentConfig {
+  provider: 'mock' | 'stripe';
+  stripeSecretKey?: string;
+  stripePublishableKey?: string;
+  stripeWebhookSecret?: string;
+}
+
 export interface Configuration {
   app: ApplicationConfig;
   http: HttpConfig;
   database: DatabaseConfig;
+  payment: PaymentConfig;
   swagger: SwaggerConfig;
   logging: LoggingConfig;
   rateLimit: RateLimitConfig;
@@ -216,6 +224,12 @@ export function configuration(): Configuration {
       url: readRequiredString('DATABASE_URL'),
       directUrl: readOptionalString('DIRECT_URL'),
       poolMax: readPositiveInteger('DATABASE_POOL_MAX', 10),
+    },
+    payment: {
+      provider: readString('PAYMENT_PROVIDER', 'mock') as 'mock' | 'stripe',
+      stripeSecretKey: readOptionalString('STRIPE_SECRET_KEY'),
+      stripePublishableKey: readOptionalString('STRIPE_PUBLISHABLE_KEY'),
+      stripeWebhookSecret: readOptionalString('STRIPE_WEBHOOK_SECRET'),
     },
     swagger: {
       enabled: readBoolean('SWAGGER_ENABLED', !isProduction),

@@ -239,6 +239,38 @@ export class EnvironmentVariables {
   @IsNotEmpty()
   WEB_APP_URL: string = 'http://localhost:5173';
 
+  /** Payment provider selection. mock remains the default for deterministic tests. */
+  @IsOptional()
+  @IsIn(['mock', 'stripe'])
+  PAYMENT_PROVIDER?: 'mock' | 'stripe';
+
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  STRIPE_SECRET_KEY?: string;
+
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  STRIPE_PUBLISHABLE_KEY?: string;
+
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  STRIPE_WEBHOOK_SECRET?: string;
+
+  /** Dedicated secret for the background-job worker trigger endpoint. */
+  @IsOptional()
+  @IsString()
+  @MinLength(32)
+  JOB_WORKER_SECRET?: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1000)
+  JOB_WORKER_MAX_RUNTIME_MS?: number;
+
   @IsIn(['console', 'brevo'])
   EMAIL_PROVIDER: 'console' | 'brevo' = 'console';
 
@@ -448,6 +480,15 @@ export function validateEnvironment(config: Record<string, unknown>): Environmen
     !validatedConfig.AUTH_RATE_LIMIT_HASH_SECRET
   ) {
     pushError('AUTH_RATE_LIMIT_HASH_SECRET is required when AUTH_RATE_LIMIT_STORE=postgres');
+  }
+
+  if (validatedConfig.PAYMENT_PROVIDER === 'stripe') {
+    if (!validatedConfig.STRIPE_SECRET_KEY) {
+      pushError('STRIPE_SECRET_KEY is required when PAYMENT_PROVIDER=stripe');
+    }
+    if (!validatedConfig.STRIPE_WEBHOOK_SECRET) {
+      pushError('STRIPE_WEBHOOK_SECRET is required when PAYMENT_PROVIDER=stripe');
+    }
   }
 
   if (errors.length > 0) {

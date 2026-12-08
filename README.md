@@ -296,13 +296,14 @@ All variables are validated at startup. The application refuses to boot with an 
 | `SUPABASE_URL` | For storage/realtime | — | No | Supabase project URL (server-side) |
 | `SUPABASE_SERVICE_ROLE_KEY` | For storage/realtime | — | Yes | Server-only service role key; never expose to browser |
 | `SUPABASE_STORAGE_BUCKET` | For storage | `private` | No | Storage bucket name |
+| `PAYMENT_PROVIDER` | No | `mock` | No | `mock` or `stripe`; Stripe requires test credentials |
 | `STRIPE_SECRET_KEY` | Optional | — | Yes | Stripe Test Mode secret key (`sk_test_...`); live keys unsupported |
 | `STRIPE_PUBLISHABLE_KEY` | Optional | — | No | Stripe Test Mode publishable key (`pk_test_...`) |
 | `STRIPE_WEBHOOK_SECRET` | Optional | — | Yes | Stripe webhook signing secret |
 | `MOCK_WEBHOOK_SECRET` | Optional | — | Yes | Generic/mock webhook secret |
 | `BUILDORA_PROVISION_USER_ID` | Optional (script) | — | No | Existing ACTIVE verified user UUID for provisioning script |
 
-> Supabase and Stripe integrations are configuration-ready placeholders in this repository; the current payment provider remains mock-only and no Stripe SDK is wired. Do not claim them operational until configured and tested.
+> Supabase remains a configuration-ready placeholder. Stripe Test Mode can be enabled with PAYMENT_PROVIDER=stripe and test credentials; the default remains mock. Do not use live Stripe credentials.
 
 ---
 
