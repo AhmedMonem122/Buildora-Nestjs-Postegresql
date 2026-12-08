@@ -35,8 +35,12 @@ export class JobQueueService {
     return { id: job.id };
   }
 
-  async processPending(limit = 10): Promise<{ processed: number; failed: number }> {
+  async processPending(
+    limit = 10,
+    maxRuntimeMs?: number,
+  ): Promise<{ processed: number; failed: number }> {
     const now = new Date();
+    const startedAt = Date.now();
     const candidates = await this.prisma.backgroundJob.findMany({
       where: { status: 'PENDING', runAt: { lte: now } },
       orderBy: [{ runAt: 'asc' }, { createdAt: 'asc' }],
@@ -47,6 +51,9 @@ export class JobQueueService {
     let failed = 0;
 
     for (const job of candidates) {
+      if (maxRuntimeMs !== undefined && Date.now() - startedAt >= maxRuntimeMs) {
+        break;
+      }
       const locked = await this.prisma.backgroundJob.updateMany({
         where: { id: job.id, status: 'PENDING' },
         data: { status: 'PROCESSING', lockedAt: now },
