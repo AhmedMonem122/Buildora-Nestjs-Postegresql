@@ -52,6 +52,19 @@ Scope application:
 - Store immutable financial snapshots, including applied commission rate, commission amount, and vendor payout amount, at the appropriate order/vendor-order level.
 - Commission configuration is platform-controlled, never vendor-controlled.
 
+### Commission Rounding — APPROVED: FLOOR
+
+Status: **APPROVED**. This fixes the rounding rule for the 10% platform commission. It does not change the rate, the base, or the shipping exclusion.
+
+- Commission rate remains exactly 10%.
+- Commission base is the discounted eligible product amount. Shipping is excluded.
+- The calculation uses integer minor units for the order currency.
+- `commission = floor(discountedProductAmountMinorUnits * 10 / 100)`.
+- `vendorPayout = discountedProductAmountMinorUnits - commission`.
+- Commission plus vendor payout equals the discounted product amount exactly.
+- The same rule applies to every supported ISO 4217 exponent (0, 2, 3, and 4 decimals).
+- Because of the floor, the recorded commission never exceeds 10%. It can be up to one minor unit less than the exact 10%.
+
 ### Financial Relationship — APPROVED
 
 - VendorOrder product subtotal is the sum of eligible order item amounts.
@@ -204,6 +217,20 @@ Blocked modules: Orders, Reviews, Analytics.
 - Subsequent vendor shipping-fee changes must never alter historical orders.
 - The platform does not own carrier integrations or shipping execution in MVP.
 - Do not invent shipping zones, carrier rates, delivery promises, or international shipping rules.
+
+### Vendor Shipping Fee Records — APPROVED (Phase C1)
+
+Status: **APPROVED**. This records the implementation decision for vendor-defined shipping fees. It does not change any other shipping rule.
+
+- A vendor owns exactly one shipping-rate record per currency (`VendorShippingRate`). The unique key is `(vendorId, currency)`.
+- The rate is the authoritative fee. Checkout resolves it server-side; buyers cannot choose, reduce, or override it.
+- Checkout rejects the order when the vendor has no rate for the order currency. There is no default of zero.
+- The fee is charged once per VendorOrder, not once per cart item, because one VendorOrder exists per vendor for a checkout.
+- `VendorOrder.shippingFee` and `VendorOrder.currency` snapshot the exact fee and currency at order creation. Later rate changes never alter historical orders.
+- `Order.shippingTotal` equals the exact sum of its VendorOrder shipping fees.
+- Only an authorized vendor owner or a member with the recognized `vendor.update` permission may list, create/update, or delete that vendor's rates. Every query is scoped by the route vendor id, so cross-vendor access returns not found.
+- `CheckoutDto` no longer accepts a client shipping amount.
+- The shipping-rate API returns `fee` as a JSON number, matching the existing listing `price` response format. The database keeps the exact `DECIMAL(19,4)` value; the JSON number can lose precision only for amounts far above normal shipping fees. A decimal-string response was not adopted because it would break the established API response convention.
 
 ### Shipping Refund Treatment — APPROVED
 
@@ -384,7 +411,8 @@ Blocked modules: Admin/Analytics (permission provisioning/seed design remains un
 - Supported types: percentage and fixed amount.
 - No coupon stacking.
 - Support start/end dates and global/per-user usage limits.
-- Persist redemption records.
+- `Coupon.perUserLimit` is optional: `NULL` means unlimited redemptions per user, and a positive integer is the maximum number of active redemptions by one user. Zero and negative values are rejected. The value is never silently defaulted to one.
+- Persist redemption records, including released history. A cancelled or fully refunded order releases the redemption; the record is kept as history and no longer counts toward usage limits.
 - Validate coupon eligibility and usage server-side.
 - Prevent duplicate redemption and concurrent usage-limit violations.
 - Vendor-owned coupons are deferred.
@@ -418,6 +446,29 @@ API impact: coupon validation and application during checkout.
 Security/financial risks: deterministic allocation prevents commission, payout, and refund distortion; allocation must be snapshotted and validated server-side.
 
 Blocked modules: none solely due to coupon allocation; implementation remains subject to approved lifecycle, security, storage, and portfolio-scope rules.
+
+### Coupon Redemption Concurrency — APPROVED implementation rule
+
+- Global limit: one conditional update increments `redemption_count` only while `max_redemptions` is null or still above `redemption_count`. Under PostgreSQL READ COMMITTED the row lock makes concurrent claims re-check the condition, so the limit cannot be exceeded. The transaction rolls the claim back if checkout fails.
+- Per-user limit: inside the checkout transaction, acquire `pg_advisory_xact_lock(hashtextextended('<couponId>:<userId>', 0))`, count that user's `ACTIVE` redemptions, reject when the configured limit is reached, then insert the redemption in the same transaction. The lock serializes the same coupon/user pair only. A hash collision can serialize unrelated pairs; it cannot merge their limits because each transaction counts its own user's rows.
+- Idempotency: a unique index on `(coupon_id, order_id)` prevents a second redemption record for the same coupon and order. There is no `(coupon_id, user_id)` unique index.
+- Release: a redemption moves from `ACTIVE` to `RELEASED` exactly once. The counter is decremented only by the caller whose conditional update changed the row, is clamped at zero, and has a non-negative CHECK constraint.
+- Release timing: a fully cancelled order before payment releases immediately; a paid order releases only after the full refund is confirmed successful. Failed, pending, or uncertain refunds do not release. Partial refunds are out of scope.
+- Coupon eligibility, allocation, and financial snapshots are unchanged.
+
+ERD/database impact: nullable `coupons.per_user_limit`; `coupon_redemptions.status` and `released_at`; unique index `coupon_redemptions_coupon_id_order_id_key`.
+
+## Stripe Provider Currency Policy — APPROVED implementation rule
+
+Platform accounting keeps ISO 4217 minor units. The Stripe adapter owns a separate amount policy because Stripe does not always use the ISO exponent:
+
+- Zero-decimal at Stripe: BIF, CLP, DJF, GNF, JPY, KMF, KRW, MGA, PYG, RWF, VND, VUV, XAF, XOF, XPF. MGA is sent as whole units even though ISO 4217 gives it two decimals.
+- ISK and UGX use a two-decimal amount whose decimal part is always `00`, although ISO 4217 gives them exponent 0.
+- BHD, JOD, KWD, OMR, and TND are chargeable three-decimal currencies.
+- CLF, UYW, UYI, and XDR are units of account or funds with no documented PaymentIntent representation. They are rejected before any provider call.
+- PaymentIntent amounts support up to eight digits (maximum `99999999` minor units). Documented per-currency minimums are enforced on payment creation.
+- Payment creation, refunds, webhook validation, and refund reconciliation use this one policy.
+- Account-country currency availability remains a Stripe-side rule. buildora does not maintain a global market or currency allowlist.
 
 ## Country and Currency Policy — APPROVED
 
@@ -453,6 +504,20 @@ Blocked modules: none solely due to coupon allocation; implementation remains su
 - Revalidate currency consistency during checkout, not only when items are added to the cart.
 - Return clear API validation errors for mixed-currency checkout attempts.
 - This restriction applies to each checkout/order, not to the platform as a whole. Customers may place separate orders using different currencies.
+
+### ISO 4217 Minor Units — APPROVED (Phase C1)
+
+Status: **APPROVED**. Financial arithmetic uses the ISO 4217 minor-unit exponent of the order currency.
+
+- Exponents are resolved from a compiled-in ISO 4217 table with no runtime network call: USD/EUR 2, JPY 0, KWD 3, CLF/UYW 4.
+- A currency code that is not a known ISO 4217 code is rejected for financial arithmetic. Unknown codes are never treated as two-decimal currencies.
+- XDR is not mapped to exponent zero. It has no ordinary minor unit, so the money module rejects it as unsupported.
+- Checkout normalizes the order currency to uppercase before the exponent lookup, the shipping-rate lookup, financial calculation, and all snapshots. A lowercase ISO code therefore matches the uppercase shipping-rate records.
+- This table is currency metadata only. It is not a supported-market or supported-currency allowlist, and it does not change which currencies listings or checkouts accept. Country and currency allowlists remain separately unresolved.
+- Amounts are converted to integer minor units with exact decimal arithmetic. A value that needs more precision than the currency allows (for example 10.005 USD), or that exceeds the money-column range, is rejected instead of rounded.
+- The 10% platform commission is floored at the currency's minor-unit precision on the discounted product amount. Shipping is excluded from commission.
+- Coupon discounts are allocated proportionally to eligible VendorOrder product subtotals with floor plus largest-remainder distribution. Ties are broken by the stable VendorOrder id.
+- `Order.discountTotal` is the exact sum of VendorOrder discount allocations, and `Order.total` equals the exact sum of VendorOrder totals.
 
 ### Country and Currency Validation Rules
 

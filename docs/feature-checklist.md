@@ -47,3 +47,12 @@ Dependency-ordered. Statuses are evidence-based (code + unit tests; DB behavior 
 - Admin / analytics (S15) blocked on approved platform permission keys.
 - Coupons (S17) blocked on Checkout/Orders and pricing/commission rules.
 - Cart (S7), Checkout/Orders (S8), Payments (S9), Shipping (S10), Payouts (S11) blocked on pricing/commission rules.
+
+## Deferred Operational Limitations
+
+### Background Job Recovery (S18) — DEFERRED
+
+- A protected background worker endpoint exists (`POST /api/v1/jobs/run`), but no production job handlers are currently registered. The queue is not actively used.
+- Jobs left in `PROCESSING` after a worker crash are not recovered automatically.
+- Stale-job recovery is deferred until production job handlers are introduced. The current schema and handler contracts cannot prove that a locked job's worker is dead.
+- Future recovery must protect workers that are still running and must account for handler idempotency and partial side effects before it can safely re-run a job.
