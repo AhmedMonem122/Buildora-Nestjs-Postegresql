@@ -1,5 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { Prisma } from '../../generated/prisma/client.js';
 import { PaymentsService } from './payments.service.js';
 import type { PaymentProvider } from '../../infrastructure/payments/payment-provider.js';
 
@@ -16,6 +17,11 @@ function makePrisma(): { prisma: any; tx: any } {
     webhookEvent: { findUnique: vi.fn(), create: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
     inventoryItem: { findUnique: vi.fn(), update: vi.fn() },
     vendorOrder: { updateMany: vi.fn() },
+    couponRedemption: {
+      findFirst: vi.fn().mockResolvedValue(null),
+      updateMany: vi.fn().mockResolvedValue({ count: 0 }),
+    },
+    $executeRaw: vi.fn().mockResolvedValue(1),
   };
   const prisma: any = { ...tx, $transaction: vi.fn(async (cb: any) => cb(tx)) };
   return { prisma, tx };
@@ -201,6 +207,77 @@ describe('PaymentsService', () => {
     }));
   });
 
+  it('releases coupon usage after a confirmed full Stripe refund', async () => {
+    const payment = { id: paymentId, orderId, provider: 'stripe', status: 'PAID', amount: 10, currency: 'USD', providerPaymentId: 'pi_123' };
+    const order = { id: orderId, userId, items: [], vendorOrders: [], payments: [payment] };
+    prisma.order.findUnique.mockResolvedValue(order);
+    prisma.refund.findFirst.mockResolvedValue(null);
+    prisma.refund.create.mockResolvedValue({ id: 'refund-1', status: 'PENDING' });
+    tx.refund.findUnique.mockResolvedValue({ id: 'refund-1', status: 'SUCCEEDED' });
+    (provider.createRefund as any).mockResolvedValue({ providerRefundId: 're_1', status: 'succeeded' });
+    tx.couponRedemption.findFirst.mockResolvedValue({ id: 'redemption-1', couponId: 'coupon-1' });
+    tx.couponRedemption.updateMany.mockResolvedValue({ count: 1 });
+
+    const service = new PaymentsService(prisma, provider);
+    await service.refund(userId, orderId);
+
+    expect(tx.couponRedemption.updateMany).toHaveBeenCalledWith({
+      where: { id: 'redemption-1', status: 'ACTIVE' },
+      data: { status: 'RELEASED', releasedAt: expect.any(Date) },
+    });
+    expect(tx.$executeRaw).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not release coupon usage when the Stripe refund fails', async () => {
+    const payment = { id: paymentId, orderId, provider: 'stripe', status: 'PAID', amount: 10, currency: 'USD', providerPaymentId: 'pi_123' };
+    const order = { id: orderId, userId, items: [], vendorOrders: [], payments: [payment] };
+    prisma.order.findUnique.mockResolvedValue(order);
+    prisma.refund.findFirst.mockResolvedValue(null);
+    prisma.refund.create.mockResolvedValue({ id: 'refund-1', status: 'PENDING' });
+    prisma.refund.update.mockResolvedValue({ id: 'refund-1', status: 'FAILED' });
+    (provider.createRefund as any).mockResolvedValue({ providerRefundId: 're_1', status: 'failed' });
+
+    const service = new PaymentsService(prisma, provider);
+    await expect(service.refund(userId, orderId)).rejects.toThrow('Stripe refund did not succeed.');
+
+    expect(tx.couponRedemption.updateMany).not.toHaveBeenCalled();
+    expect(tx.$executeRaw).not.toHaveBeenCalled();
+  });
+
+  it('releases coupon usage exactly once when reconciliation confirms success', async () => {
+    const payment = { id: paymentId, orderId, provider: 'stripe', status: 'PAID', amount: 10, currency: 'USD', providerPaymentId: 'pi_123' };
+    const order = { id: orderId, status: 'PENDING', items: [], vendorOrders: [], payments: [payment] };
+    const refund = { id: reconcileRefundId, paymentId: payment.id, orderId, status: 'PENDING', amount: 10, providerRefundId: null, payment, order };
+    prisma.refund.findUnique
+      .mockResolvedValueOnce(refund)
+      .mockResolvedValue({ id: reconcileRefundId, status: 'SUCCEEDED', providerRefundId: 're_1' });
+    (provider.listRefunds as any).mockResolvedValue([{ providerRefundId: 're_1', status: 'succeeded', amount: 1000, currency: 'usd', paymentIntentId: 'pi_123', metadata: { buildoraRefundId: reconcileRefundId, buildoraOrderId: orderId } }]);
+    tx.refund.updateMany.mockResolvedValue({ count: 1 });
+    tx.couponRedemption.findFirst.mockResolvedValue({ id: 'redemption-1', couponId: 'coupon-1' });
+    tx.couponRedemption.updateMany.mockResolvedValue({ count: 1 });
+
+    const service = new PaymentsService(prisma, provider);
+    await service.reconcileRefund(userId, reconcileRefundId);
+    await service.reconcileRefund(userId, reconcileRefundId);
+
+    expect(tx.couponRedemption.updateMany).toHaveBeenCalledTimes(1);
+    expect(tx.$executeRaw).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not release coupon usage while the refund outcome is pending', async () => {
+    const payment = { id: paymentId, orderId, provider: 'stripe', status: 'PAID', amount: 10, currency: 'USD', providerPaymentId: 'pi_123' };
+    const order = { id: orderId, status: 'PENDING', items: [], vendorOrders: [], payments: [payment] };
+    const refund = { id: reconcileRefundId, paymentId: payment.id, orderId, status: 'PENDING', amount: 10, providerRefundId: 're_1', payment, order };
+    prisma.refund.findUnique.mockResolvedValue(refund);
+    (provider.retrieveRefund as any).mockResolvedValue({ providerRefundId: 're_1', status: 'pending' });
+
+    const service = new PaymentsService(prisma, provider);
+    await expect(service.reconcileRefund(userId, reconcileRefundId)).rejects.toThrow();
+
+    expect(tx.couponRedemption.updateMany).not.toHaveBeenCalled();
+    expect(tx.$executeRaw).not.toHaveBeenCalled();
+  });
+
   it('returns an existing succeeded refund idempotently', async () => {
     const payment = { id: paymentId, orderId, provider: 'stripe', status: 'PAID', amount: 10, currency: 'USD', providerPaymentId: 'pi_123' };
     const order = { id: orderId, userId, items: [], vendorOrders: [], payments: [payment] };
@@ -329,6 +406,143 @@ describe('PaymentsService', () => {
     await expect(service.handleStripeWebhook(Buffer.from('{}'), 'sig')).rejects.toThrow();
   });
 
+  it('validates a zero-decimal JPY webhook amount without a x100 conversion', async () => {
+    const payment = { id: paymentId, orderId, provider: 'stripe', status: 'PENDING', amount: 100, currency: 'JPY', providerPaymentId: 'pi_jpy' };
+    prisma.webhookEvent.findUnique.mockResolvedValue(null);
+    prisma.webhookEvent.create.mockResolvedValue({});
+    prisma.webhookEvent.update.mockResolvedValue({});
+    tx.payment.findUnique.mockResolvedValue(payment);
+    tx.payment.update.mockResolvedValue({ ...payment, status: 'PAID' });
+    tx.order.findUnique.mockResolvedValue({ status: 'PENDING' });
+    tx.order.updateMany.mockResolvedValue({});
+    tx.vendorOrder.updateMany.mockResolvedValue({});
+    (provider.verifyWebhookEvent as any).mockReturnValue({
+      id: 'evt_jpy',
+      type: 'payment_intent.succeeded',
+      data: { object: { id: 'pi_jpy', amount: 100, currency: 'jpy', metadata: { orderId, paymentId } } },
+    });
+
+    const service = new PaymentsService(prisma, provider);
+    await service.handleStripeWebhook(Buffer.from('{}'), 'sig');
+
+    expect(tx.payment.update).toHaveBeenCalledWith(expect.objectContaining({ data: { status: 'PAID', providerPaymentId: 'pi_jpy' } }));
+  });
+
+  it('rejects a JPY webhook amount that assumes two decimals', async () => {
+    const payment = { id: paymentId, orderId, provider: 'stripe', status: 'PENDING', amount: 100, currency: 'JPY', providerPaymentId: 'pi_jpy' };
+    prisma.webhookEvent.findUnique.mockResolvedValue(null);
+    prisma.webhookEvent.create.mockResolvedValue({});
+    prisma.webhookEvent.update.mockResolvedValue({});
+    tx.payment.findUnique.mockResolvedValue(payment);
+    (provider.verifyWebhookEvent as any).mockReturnValue({
+      id: 'evt_jpy_bad',
+      type: 'payment_intent.succeeded',
+      data: { object: { id: 'pi_jpy', amount: 10000, currency: 'jpy', metadata: { orderId, paymentId } } },
+    });
+
+    const service = new PaymentsService(prisma, provider);
+    await expect(service.handleStripeWebhook(Buffer.from('{}'), 'sig')).rejects.toThrow('does not match');
+    expect(tx.payment.update).not.toHaveBeenCalled();
+  });
+
+  it('validates a MGA webhook amount with the Stripe whole-unit rule', async () => {
+    const payment = { id: paymentId, orderId, provider: 'stripe', status: 'PENDING', amount: 5, currency: 'MGA', providerPaymentId: 'pi_mga' };
+    prisma.webhookEvent.findUnique.mockResolvedValue(null);
+    prisma.webhookEvent.create.mockResolvedValue({});
+    prisma.webhookEvent.update.mockResolvedValue({});
+    tx.payment.findUnique.mockResolvedValue(payment);
+    tx.payment.update.mockResolvedValue({ ...payment, status: 'PAID' });
+    tx.order.findUnique.mockResolvedValue({ status: 'PENDING' });
+    tx.order.updateMany.mockResolvedValue({});
+    tx.vendorOrder.updateMany.mockResolvedValue({});
+    (provider.verifyWebhookEvent as any).mockReturnValue({
+      id: 'evt_mga',
+      type: 'payment_intent.succeeded',
+      data: { object: { id: 'pi_mga', amount: 5, currency: 'mga', metadata: { orderId, paymentId } } },
+    });
+
+    const service = new PaymentsService(prisma, provider);
+    await service.handleStripeWebhook(Buffer.from('{}'), 'sig');
+
+    expect(tx.payment.update).toHaveBeenCalledWith(expect.objectContaining({ data: { status: 'PAID', providerPaymentId: 'pi_mga' } }));
+  });
+
+  it('validates an ISK webhook amount with the two-decimal compatibility rule', async () => {
+    const payment = { id: paymentId, orderId, provider: 'stripe', status: 'PENDING', amount: 5, currency: 'ISK', providerPaymentId: 'pi_isk' };
+    prisma.webhookEvent.findUnique.mockResolvedValue(null);
+    prisma.webhookEvent.create.mockResolvedValue({});
+    prisma.webhookEvent.update.mockResolvedValue({});
+    tx.payment.findUnique.mockResolvedValue(payment);
+    tx.payment.update.mockResolvedValue({ ...payment, status: 'PAID' });
+    tx.order.findUnique.mockResolvedValue({ status: 'PENDING' });
+    tx.order.updateMany.mockResolvedValue({});
+    tx.vendorOrder.updateMany.mockResolvedValue({});
+    (provider.verifyWebhookEvent as any).mockReturnValue({
+      id: 'evt_isk',
+      type: 'payment_intent.succeeded',
+      data: { object: { id: 'pi_isk', amount: 500, currency: 'isk', metadata: { orderId, paymentId } } },
+    });
+
+    const service = new PaymentsService(prisma, provider);
+    await service.handleStripeWebhook(Buffer.from('{}'), 'sig');
+
+    expect(tx.payment.update).toHaveBeenCalledWith(expect.objectContaining({ data: { status: 'PAID', providerPaymentId: 'pi_isk' } }));
+  });
+
+  it('rejects an unsupported Stripe currency during webhook validation', async () => {
+    const payment = { id: paymentId, orderId, provider: 'stripe', status: 'PENDING', amount: 10, currency: 'CLF', providerPaymentId: 'pi_clf' };
+    prisma.webhookEvent.findUnique.mockResolvedValue(null);
+    prisma.webhookEvent.create.mockResolvedValue({});
+    prisma.webhookEvent.update.mockResolvedValue({});
+    tx.payment.findUnique.mockResolvedValue(payment);
+    (provider.verifyWebhookEvent as any).mockReturnValue({
+      id: 'evt_clf',
+      type: 'payment_intent.succeeded',
+      data: { object: { id: 'pi_clf', amount: 1000, currency: 'clf', metadata: { orderId, paymentId } } },
+    });
+
+    const service = new PaymentsService(prisma, provider);
+    await expect(service.handleStripeWebhook(Buffer.from('{}'), 'sig')).rejects.toThrow(/not supported by Stripe/);
+    expect(tx.payment.update).not.toHaveBeenCalled();
+  });
+
+  it('reconciles a three-decimal KWD refund with the ISO exponent', async () => {
+    const payment = { id: paymentId, orderId, provider: 'stripe', status: 'PAID', amount: new Prisma.Decimal('1.234'), currency: 'KWD', providerPaymentId: 'pi_kwd' };
+    const order = { id: orderId, status: 'PENDING', items: [], vendorOrders: [], payments: [payment] };
+    const refund = { id: reconcileRefundId, paymentId: payment.id, orderId, status: 'PENDING', amount: 1.234, providerRefundId: null, payment, order };
+    prisma.refund.findUnique
+      .mockResolvedValueOnce(refund)
+      .mockResolvedValue({ id: reconcileRefundId, status: 'SUCCEEDED', providerRefundId: 're_kwd' });
+    (provider.listRefunds as any).mockResolvedValue([{ providerRefundId: 're_kwd', status: 'succeeded', amount: 1234, currency: 'kwd', paymentIntentId: 'pi_kwd', metadata: { buildoraRefundId: reconcileRefundId, buildoraOrderId: orderId } }]);
+    tx.refund.updateMany.mockResolvedValue({ count: 1 });
+    tx.payment.update.mockResolvedValue({});
+    tx.order.update.mockResolvedValue({});
+    tx.vendorOrder.updateMany.mockResolvedValue({});
+    tx.inventoryItem.findUnique.mockResolvedValue(null);
+
+    const service = new PaymentsService(prisma, provider);
+    const result: any = await service.reconcileRefund(userId, reconcileRefundId);
+
+    expect(result.status).toBe('SUCCEEDED');
+  });
+
+  it('rejects an unknown stored currency during webhook validation', async () => {
+    const payment = { id: paymentId, orderId, provider: 'stripe', status: 'PENDING', amount: 10, currency: 'ZZZ', providerPaymentId: 'pi_zzz' };
+    prisma.webhookEvent.findUnique.mockResolvedValue(null);
+    prisma.webhookEvent.create.mockResolvedValue({});
+    prisma.webhookEvent.update.mockResolvedValue({});
+    tx.payment.findUnique.mockResolvedValue(payment);
+    (provider.verifyWebhookEvent as any).mockReturnValue({
+      id: 'evt_zzz',
+      type: 'payment_intent.succeeded',
+      data: { object: { id: 'pi_zzz', amount: 1000, currency: 'zzz', metadata: { orderId, paymentId } } },
+    });
+
+    const service = new PaymentsService(prisma, provider);
+    await expect(service.handleStripeWebhook(Buffer.from('{}'), 'sig')).rejects.toThrow(/ISO 4217/);
+    expect(tx.payment.update).not.toHaveBeenCalled();
+  });
+
   it('handles concurrent duplicate refund requests via unique collision', async () => {
     const payment = { id: paymentId, orderId, provider: 'stripe', status: 'PAID', amount: 10, currency: 'USD', providerPaymentId: 'pi_123' };
     const order = { id: orderId, userId, items: [], vendorOrders: [], payments: [payment] };
@@ -414,6 +628,7 @@ describe('PaymentsService', () => {
     expect(result.status).toBe('SUCCEEDED');
     expect((provider as any).listRefunds).not.toHaveBeenCalled();
     expect(tx.inventoryItem.update).not.toHaveBeenCalled();
+    expect(tx.couponRedemption.updateMany).not.toHaveBeenCalled();
   });
 
   it('reconciles confirmed provider failure and preserves the row', async () => {
@@ -654,5 +869,62 @@ describe('PaymentsService', () => {
     const result: any = await service.reconcileRefund(userId, reconcileRefundId);
     expect(result.status).toBe('SUCCEEDED');
     expect((provider as any).listRefunds).not.toHaveBeenCalled();
+  });
+
+  describe('applyPaymentSuccess lifecycle guard', () => {
+    it('confirms a PENDING order and its PENDING vendor orders', async () => {
+      tx.payment.findFirst.mockResolvedValue({ id: paymentId, orderId, status: 'PENDING' });
+      tx.payment.update.mockResolvedValue({});
+      tx.order.updateMany.mockResolvedValue({ count: 1 });
+      tx.vendorOrder.updateMany.mockResolvedValue({ count: 1 });
+
+      const service = new PaymentsService(prisma, provider);
+      await (service as any).applyPaymentSuccess(orderId, 'mock_1');
+
+      expect(tx.payment.update).toHaveBeenCalledWith({
+        where: { id: paymentId },
+        data: { status: 'PAID', providerPaymentId: 'mock_1' },
+      });
+      expect(tx.order.updateMany).toHaveBeenCalledWith({
+        where: { id: orderId, status: 'PENDING' },
+        data: { status: 'CONFIRMED' },
+      });
+      expect(tx.vendorOrder.updateMany).toHaveBeenCalledWith({
+        where: { orderId, status: 'PENDING' },
+        data: { status: 'CONFIRMED' },
+      });
+    });
+
+    it('does not confirm a cancelled order after a late success', async () => {
+      tx.payment.findFirst.mockResolvedValue({ id: paymentId, orderId, status: 'PENDING' });
+      tx.payment.update.mockResolvedValue({});
+      tx.order.updateMany.mockResolvedValue({ count: 0 });
+
+      const service = new PaymentsService(prisma, provider);
+      await (service as any).applyPaymentSuccess(orderId, 'mock_1');
+
+      expect(tx.order.updateMany).toHaveBeenCalledWith({ where: { id: orderId, status: 'PENDING' }, data: { status: 'CONFIRMED' } });
+      expect(tx.vendorOrder.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('ignores a duplicate success when no PENDING payment exists', async () => {
+      tx.payment.findFirst.mockResolvedValue(null);
+
+      const service = new PaymentsService(prisma, provider);
+      await (service as any).applyPaymentSuccess(orderId, 'mock_1');
+
+      expect(tx.payment.update).not.toHaveBeenCalled();
+      expect(tx.order.updateMany).not.toHaveBeenCalled();
+      expect(tx.vendorOrder.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('does not move an already PAID or REFUNDED payment again', async () => {
+      tx.payment.findFirst.mockResolvedValue(null);
+
+      const service = new PaymentsService(prisma, provider);
+      await (service as any).applyPaymentSuccess(orderId, 'mock_1');
+
+      expect(tx.payment.update).not.toHaveBeenCalled();
+    });
   });
 });

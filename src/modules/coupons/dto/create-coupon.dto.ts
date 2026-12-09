@@ -1,5 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsDateString, IsEnum, IsNumber, IsOptional, IsString, Min } from 'class-validator';
+import { IsDateString, IsEnum, IsInt, IsNumber, IsOptional, IsString, Min } from 'class-validator';
 
 export class CreateCouponDto {
   @ApiProperty()
@@ -20,6 +20,15 @@ export class CreateCouponDto {
   @IsNumber()
   @Min(1)
   maxRedemptions?: number;
+
+  @ApiPropertyOptional({
+    minimum: 1,
+    description: 'Maximum active redemptions per user. Omit for unlimited.',
+  })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  perUserLimit?: number;
 
   @ApiPropertyOptional()
   @IsOptional()

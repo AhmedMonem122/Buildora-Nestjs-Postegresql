@@ -8,10 +8,19 @@ import {
 } from '@nestjs/common';
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { PrismaService } from '../../infrastructure/database/prisma.service.js';
-import { Prisma } from '../../generated/prisma/client.js';
 import type { PaymentProvider } from '../../infrastructure/payments/payment-provider.js';
 import { PAYMENT_PROVIDER } from '../../infrastructure/payments/payment-provider.js';
 import type Stripe from 'stripe';
+import { stripeAmount } from '../../infrastructure/payments/stripe-currency.js';
+import { releaseCouponRedemption } from '../coupons/coupon-redemption-release.js';
+
+/**
+ * Compares a provider-reported integer minor amount with the expected amount.
+ * The expected value is a bigint so no floating-point arithmetic is involved.
+ */
+function providerAmountMatches(amount: number, expectedMinor: bigint): boolean {
+  return Number.isSafeInteger(amount) && amount >= 0 && BigInt(amount) === expectedMinor;
+}
 
 @Injectable()
 export class PaymentsService {
@@ -227,6 +236,8 @@ export class PaymentsService {
           await tx.payment.update({ where: { id: payment.id }, data: { status: 'REFUNDED' } });
           await tx.order.update({ where: { id: orderId }, data: { status: 'CANCELLED' } });
           await tx.vendorOrder.updateMany({ where: { orderId }, data: { status: 'CANCELLED' } });
+          // Release only after Stripe confirmed the full refund.
+          await releaseCouponRedemption(tx, orderId);
 
           for (const item of order.items) {
             const inv = await tx.inventoryItem.findUnique({ where: { listingId: item.listingId } });
@@ -268,6 +279,7 @@ export class PaymentsService {
       await tx.payment.update({ where: { id: payment.id }, data: { status: 'REFUNDED' } });
       await tx.order.update({ where: { id: orderId }, data: { status: 'CANCELLED' } });
       await tx.vendorOrder.updateMany({ where: { orderId }, data: { status: 'CANCELLED' } });
+      await releaseCouponRedemption(tx, orderId);
 
       for (const item of order.items) {
         const inv = await tx.inventoryItem.findUnique({ where: { listingId: item.listingId } });
@@ -312,13 +324,14 @@ export class PaymentsService {
     }
 
     // Retrieve the provider refund without creating a new one.
+    const expectedMinor = BigInt(stripeAmount(payment.amount, payment.currency));
+
     let providerRefund: { providerRefundId: string; status: string; amount?: number; currency?: string; paymentIntentId?: string; metadata?: Record<string, string | null | undefined> } | null;
     try {
       if (refund.providerRefundId) {
         providerRefund = await this.provider.retrieveRefund(refund.providerRefundId);
       } else {
         const candidates = await this.provider.listRefunds(payment.providerPaymentId);
-        const expectedMinor = new Prisma.Decimal(payment.amount).mul(100).round().toNumber();
         const matches = candidates.filter((candidate) =>
           this.isMatchingStripeRefund(candidate, refund, payment, expectedMinor),
         );
@@ -367,8 +380,7 @@ export class PaymentsService {
       throw new ServiceUnavailableException('Refund outcome could not be verified; remains PENDING.');
     }
     if (typeof providerRefund.amount === 'number') {
-      const expectedMinor = new Prisma.Decimal(payment.amount).mul(100).round().toNumber();
-      if (providerRefund.amount !== expectedMinor) {
+      if (!providerAmountMatches(providerRefund.amount, expectedMinor)) {
         throw new ServiceUnavailableException('Refund outcome could not be verified; remains PENDING.');
       }
     }
@@ -418,6 +430,9 @@ export class PaymentsService {
           data: { status: 'CANCELLED' },
         });
       }
+
+      // Stripe confirmed the full refund; release the coupon usage once.
+      await releaseCouponRedemption(tx, order.id);
 
       for (const item of order.items) {
         const inv = await tx.inventoryItem.findUnique({ where: { listingId: item.listingId } });
@@ -588,8 +603,11 @@ export class PaymentsService {
           throw new BadRequestException('Stripe event does not match an internal payment.');
         }
 
-        const expectedAmount = new Prisma.Decimal(payment.amount).mul(100).round().toNumber();
-        if (expectedAmount !== intent.amount || payment.currency.toLowerCase() !== intent.currency) {
+        const expectedAmount = BigInt(stripeAmount(payment.amount, payment.currency));
+        if (
+          !providerAmountMatches(intent.amount, expectedAmount) ||
+          payment.currency.toLowerCase() !== intent.currency
+        ) {
           throw new BadRequestException('Stripe event amount or currency does not match.');
         }
 
@@ -668,12 +686,24 @@ export class PaymentsService {
     await this.prisma.$transaction(async (tx) => {
       const payment = await tx.payment.findFirst({ where: { orderId, status: 'PENDING' } });
       if (!payment) return;
+
+      // Record the paid attempt, but only confirm the order when it is still
+      // PENDING. A late success after cancellation must not reopen the order.
       await tx.payment.update({
         where: { id: payment.id },
         data: { status: 'PAID', providerPaymentId },
       });
-      await tx.order.update({ where: { id: orderId }, data: { status: 'CONFIRMED' } });
-      await tx.vendorOrder.updateMany({ where: { orderId }, data: { status: 'CONFIRMED' } });
+
+      const confirmed = await tx.order.updateMany({
+        where: { id: orderId, status: 'PENDING' },
+        data: { status: 'CONFIRMED' },
+      });
+      if (confirmed.count === 0) return;
+
+      await tx.vendorOrder.updateMany({
+        where: { orderId, status: 'PENDING' },
+        data: { status: 'CONFIRMED' },
+      });
     });
   }
 
@@ -746,7 +776,7 @@ export class PaymentsService {
     },
     refund: { id: string; orderId: string },
     payment: { providerPaymentId: string | null; currency: string; amount: unknown },
-    expectedMinor: number,
+    expectedMinor: bigint,
   ): boolean {
     const candidatePaymentIntentId =
       candidate.paymentIntentId ??
@@ -767,7 +797,7 @@ export class PaymentsService {
     if (!candidatePaymentIntentId || candidatePaymentIntentId !== payment.providerPaymentId) {
       return false;
     }
-    if (typeof candidate.amount !== 'number' || candidate.amount !== expectedMinor) {
+    if (typeof candidate.amount !== 'number' || !providerAmountMatches(candidate.amount, expectedMinor)) {
       return false;
     }
     if (!candidate.currency || candidate.currency.toLowerCase() !== payment.currency.toLowerCase()) {

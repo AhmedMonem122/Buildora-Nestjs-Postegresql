@@ -1,21 +1,30 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  InternalServerErrorException,
+  NotFoundException,
+} from '@nestjs/common';
 import { Prisma } from '../../generated/prisma/client.js';
 import type { Coupon } from '../../generated/prisma/client.js';
 import { ConfigService } from '@nestjs/config';
 import type { PaymentConfig } from '../../config/configuration.js';
+import { ERROR_CODES } from '../../common/constants/error-codes.js';
+import {
+  allocateDiscount,
+  assertKnownCurrency,
+  currencyExponent,
+  fromMinorUnits,
+  maxMinorUnits,
+  percentageOfFloor,
+  rateOfFloor,
+  toMinorUnits,
+} from '../../common/money/money.js';
+import { normalizeCurrencyCode } from '../../common/money/iso-4217.js';
 import { PrismaService } from '../../infrastructure/database/prisma.service.js';
 import { PaymentsService } from '../payments/payments.service.js';
+import { releaseCouponRedemption } from '../coupons/coupon-redemption-release.js';
 
 const COMMISSION_RATE = new Prisma.Decimal('0.1');
-
-function toDecimal(value: number | string | Prisma.Decimal): Prisma.Decimal {
-  if (value instanceof Prisma.Decimal) return value;
-  return new Prisma.Decimal(typeof value === 'number' ? value.toFixed(4) : value);
-}
-
-function minor(value: Prisma.Decimal | number | string): number {
-  return new Prisma.Decimal(value).mul(100).round().toNumber();
-}
 
 @Injectable()
 export class OrdersService {
@@ -25,7 +34,7 @@ export class OrdersService {
     private readonly paymentsService: PaymentsService,
   ) {}
 
-  async checkout(userId: string, dto: { couponCode?: string; shippingFees?: { vendorId: string; amount: number }[] }): Promise<unknown> {
+  async checkout(userId: string, dto: { couponCode?: string }): Promise<unknown> {
     return this.prisma.$transaction(async (tx) => {
       const cart = await tx.cart.findUnique({
         where: { userId },
@@ -48,13 +57,6 @@ export class OrdersService {
         throw new BadRequestException('Cart is empty.');
       }
 
-      const shippingMap = new Map((dto.shippingFees ?? []).map((e) => [e.vendorId, Number(e.amount)]));
-      for (const amount of shippingMap.values()) {
-        if (!Number.isFinite(amount) || amount < 0) {
-          throw new BadRequestException('Shipping fee must be a non-negative number.');
-        }
-      }
-
       const byVendor = new Map<string, typeof cart.items>();
       for (const item of cart.items) {
         const listing = item.listing;
@@ -72,26 +74,68 @@ export class OrdersService {
         byVendor.set(listing.vendorId, group);
       }
 
-      const vendorSubtotals = new Map<string, Prisma.Decimal>();
+      const currencies = new Set(
+        cart.items.map((item) => normalizeCurrencyCode(item.listing.currency)),
+      );
+      if (currencies.size > 1) {
+        throw new BadRequestException('Mixed currencies are not supported.');
+      }
+
+      // Normalize the currency once so a lowercase listing code still matches
+      // the uppercase shipping-rate records and produces canonical snapshots.
+      // Unknown ISO codes are rejected here.
+      const currency = assertKnownCurrency(cart.items[0].listing.currency);
+
+      // Every financial value is converted to exact integer minor units for
+      // this currency's ISO 4217 exponent. Values that need more precision, or
+      // an unknown currency, are rejected instead of being rounded.
+      const exponent = currencyExponent(currency);
+
+      const vendorSubtotals = new Map<string, bigint>();
       for (const [vendorId, items] of byVendor) {
-        const subtotal = items.reduce(
-          (sum, item) => sum.plus(toDecimal(item.listing.price).times(item.quantity)),
-          new Prisma.Decimal(0),
-        );
+        let subtotal = 0n;
+        for (const item of items) {
+          const unitMinor = toMinorUnits(item.listing.price, exponent);
+          if (unitMinor < 0n) {
+            throw new BadRequestException('A listing price must not be negative.');
+          }
+          subtotal += unitMinor * BigInt(item.quantity);
+        }
+        if (subtotal > maxMinorUnits(exponent)) {
+          throw new BadRequestException('A vendor order subtotal exceeds the supported range.');
+        }
         vendorSubtotals.set(vendorId, subtotal);
       }
-      const totalEligible = [...vendorSubtotals.values()].reduce((a, b) => a.plus(b), new Prisma.Decimal(0));
+      const totalEligibleMinor = [...vendorSubtotals.values()].reduce((a, b) => a + b, 0n);
 
-      const currency = cart.items[0].listing.currency;
-      for (const item of cart.items) {
-        if (item.listing.currency !== currency) {
-          throw new BadRequestException('Mixed currencies are not supported.');
+      // Shipping is vendor-defined. The server loads one fee per vendor and
+      // currency; a missing rate rejects checkout and never defaults to zero.
+      const vendorIds = [...byVendor.keys()];
+      const rates = await tx.vendorShippingRate.findMany({
+        where: { vendorId: { in: vendorIds }, currency },
+      });
+      const rateByVendor = new Map(rates.map((rate) => [rate.vendorId, rate]));
+
+      const shippingByVendor = new Map<string, bigint>();
+      let shippingTotalMinor = 0n;
+      for (const vendorId of vendorIds) {
+        const rate = rateByVendor.get(vendorId);
+        if (!rate) {
+          throw new BadRequestException({
+            code: ERROR_CODES.VENDOR_SHIPPING_RATE_MISSING,
+            message: `The vendor has no shipping rate for ${currency}.`,
+          });
         }
+        const feeMinor = toMinorUnits(rate.fee, exponent);
+        if (feeMinor < 0n) {
+          throw new BadRequestException('A vendor shipping fee must not be negative.');
+        }
+        shippingByVendor.set(vendorId, feeMinor);
+        shippingTotalMinor += feeMinor;
       }
 
       let coupon: Coupon | null = null;
-      let discountTotal = new Prisma.Decimal(0);
-      const allocations = new Map<string, Prisma.Decimal>();
+      let discountMinor = 0n;
       if (dto.couponCode) {
         coupon = await tx.coupon.findUnique({ where: { code: dto.couponCode } });
         if (!coupon || coupon.status !== 'ACTIVE') {
@@ -103,150 +147,208 @@ export class OrdersService {
         if (coupon.maxRedemptions != null && coupon.redemptionCount >= coupon.maxRedemptions) {
           throw new BadRequestException('Coupon redemption limit reached.');
         }
-        const userRedemptions = await tx.couponRedemption.count({ where: { couponId: coupon.id, userId } });
-        if (userRedemptions > 0) {
-          throw new BadRequestException('Coupon already redeemed by this user.');
-        }
-
-        let discount: Prisma.Decimal;
-        if (coupon.discountType === 'PERCENTAGE') {
-          discount = totalEligible.times(new Prisma.Decimal(Number(coupon.discountValue))).dividedBy(100);
-        } else {
-          discount = toDecimal(coupon.discountValue);
-        }
-        if (discount.greaterThan(totalEligible)) {
-          throw new BadRequestException('Coupon discount exceeds eligible amount.');
-        }
-        discountTotal = discount;
-
-        const eligibleVendors = [...vendorSubtotals.entries()].filter(([, v]) => v.greaterThan(0));
-        const totalMinor = minor(totalEligible);
-        const discountMinor = minor(discount);
-        const vendorMinor = new Map(eligibleVendors.map(([id, v]) => [id, minor(v)]));
-
-        const floors = new Map<string, number>();
-        const fractions = new Map<string, number>();
-        let allocated = 0;
-        for (const [id, subMinor] of vendorMinor) {
-          const raw = (discountMinor * subMinor) / totalMinor;
-          const floorVal = Math.floor(raw);
-          floors.set(id, floorVal);
-          fractions.set(id, raw - floorVal);
-          allocated += floorVal;
-        }
-        let remainder = discountMinor - allocated;
-
-        const orderIds = [...eligibleVendors]
-          .sort((a, b) => {
-            const fracDiff = (fractions.get(b[0]) ?? 0) - (fractions.get(a[0]) ?? 0);
-            if (fracDiff !== 0) return fracDiff;
-            return a[0] < b[0] ? -1 : 1;
-          })
-          .map(([id]) => id);
-
-        let idx = 0;
-        let guard = 0;
-        while (remainder > 0 && guard < discountMinor + eligibleVendors.length + 10) {
-          const id = orderIds[idx % orderIds.length];
-          const current = floors.get(id) ?? 0;
-          const subMinor = vendorMinor.get(id) ?? 0;
-          if (current < subMinor) {
-            floors.set(id, current + 1);
-            remainder -= 1;
+        if (coupon.perUserLimit != null) {
+          // Transaction-scoped advisory lock keyed by coupon and user. The
+          // 64-bit key is a hash of the exact "<couponId>:<userId>" string, so
+          // the same pair always serializes and unrelated pairs practically
+          // never do. A hash collision only serializes two unrelated
+          // checkouts; it cannot merge their limits, because each transaction
+          // still counts its own user's active rows.
+          await tx.$queryRaw`
+            SELECT pg_advisory_xact_lock(hashtextextended(${`${coupon.id}:${userId}`}, 0))
+          `;
+          const activeUserRedemptions = await tx.couponRedemption.count({
+            where: { couponId: coupon.id, userId, status: 'ACTIVE' },
+          });
+          if (activeUserRedemptions >= coupon.perUserLimit) {
+            throw new BadRequestException('Coupon per-user redemption limit reached.');
           }
-          idx += 1;
-          guard += 1;
         }
 
-        for (const [id, val] of floors) {
-          allocations.set(id, new Prisma.Decimal(val).dividedBy(100));
+        discountMinor =
+          coupon.discountType === 'PERCENTAGE'
+            ? percentageOfFloor(totalEligibleMinor, coupon.discountValue)
+            : toMinorUnits(coupon.discountValue, exponent);
+
+        if (discountMinor < 0n) {
+          throw new BadRequestException('A coupon discount must not be negative.');
+        }
+        if (discountMinor > totalEligibleMinor) {
+          throw new BadRequestException('Coupon discount exceeds eligible amount.');
         }
       }
 
-      const productSubtotal = totalEligible;
-      const shippingTotal = [...byVendor.keys()].reduce(
-        (s, v) => s.plus(toDecimal(shippingMap.get(v) ?? 0)),
-        new Prisma.Decimal(0),
+      // Reserve stock with one conditional atomic update per listing. The
+      // update succeeds only when the row still has enough free stock, so two
+      // concurrent checkouts cannot both reserve the same units. Rows are
+      // processed in listing-id order to keep lock order stable.
+      const reservations = [...cart.items].sort((a, b) =>
+        a.listingId < b.listingId ? -1 : a.listingId > b.listingId ? 1 : 0,
       );
-      const total = productSubtotal.minus(discountTotal).plus(shippingTotal);
+      for (const item of reservations) {
+        if (!item.listing.inventory) {
+          continue;
+        }
+        const reserved = await tx.$executeRaw`
+          UPDATE inventory_items
+          SET reserved = reserved + ${item.quantity}, updated_at = NOW()
+          WHERE listing_id = ${item.listingId}::uuid
+            AND quantity - reserved >= ${item.quantity}
+        `;
+        if (reserved === 0) {
+          throw new BadRequestException('Insufficient stock for a cart item.');
+        }
+      }
 
+      // The parent order is created first so VendorOrders can reference it.
+      // Discount fields are finalized after VendorOrder identifiers exist,
+      // because the allocation tie-break uses the stable VendorOrder id.
       const order = await tx.order.create({
         data: {
           userId,
           status: 'PENDING',
           currency,
-          productSubtotal: toDecimal(productSubtotal),
-          discountTotal: toDecimal(discountTotal),
-          shippingTotal: toDecimal(shippingTotal),
-          total: toDecimal(total),
+          productSubtotal: fromMinorUnits(totalEligibleMinor, exponent),
+          discountTotal: fromMinorUnits(0n, exponent),
+          shippingTotal: fromMinorUnits(shippingTotalMinor, exponent),
+          total: fromMinorUnits(totalEligibleMinor + shippingTotalMinor, exponent),
           couponId: coupon?.id,
           couponCode: coupon?.code,
         },
       });
 
+      const createdVendorOrders: {
+        id: string;
+        items: (typeof cart.items)[number][];
+        subtotalMinor: bigint;
+        shippingMinor: bigint;
+      }[] = [];
+
       for (const [vendorId, items] of byVendor) {
-        const vendorSubtotal = vendorSubtotals.get(vendorId) ?? new Prisma.Decimal(0);
-        const vendorDiscount = allocations.get(vendorId) ?? new Prisma.Decimal(0);
-        const shippingFee = toDecimal(shippingMap.get(vendorId) ?? 0);
-        const commissionBase = vendorSubtotal.minus(vendorDiscount);
-        const commissionAmount = commissionBase.times(COMMISSION_RATE);
-        const vendorPayout = commissionBase.minus(commissionAmount);
-        const vendorTotal = vendorSubtotal.minus(vendorDiscount).plus(shippingFee);
+        const subtotal = vendorSubtotals.get(vendorId) ?? 0n;
+        const shippingFee = shippingByVendor.get(vendorId) ?? 0n;
 
         const vendorOrder = await tx.vendorOrder.create({
           data: {
             orderId: order.id,
             vendorId,
             status: 'PENDING',
-            productSubtotal: toDecimal(vendorSubtotal),
-            discountAmount: toDecimal(vendorDiscount),
-            shippingFee: toDecimal(shippingFee),
-            commissionRate: toDecimal(COMMISSION_RATE),
-            commissionAmount: toDecimal(commissionAmount),
-            vendorPayout: toDecimal(vendorPayout),
-            total: toDecimal(vendorTotal),
+            currency,
+            productSubtotal: fromMinorUnits(subtotal, exponent),
+            discountAmount: fromMinorUnits(0n, exponent),
+            shippingFee: fromMinorUnits(shippingFee, exponent),
+            commissionRate: COMMISSION_RATE,
+            commissionAmount: fromMinorUnits(0n, exponent),
+            vendorPayout: fromMinorUnits(subtotal, exponent),
+            total: fromMinorUnits(subtotal + shippingFee, exponent),
           },
         });
 
-        for (const item of items) {
+        createdVendorOrders.push({
+          id: vendorOrder.id,
+          items,
+          subtotalMinor: subtotal,
+          shippingMinor: shippingFee,
+        });
+      }
+
+      const allocations = allocateDiscount(
+        discountMinor,
+        createdVendorOrders.map((vendorOrder) => ({
+          vendorOrderId: vendorOrder.id,
+          subtotalMinor: vendorOrder.subtotalMinor,
+        })),
+      );
+
+      let allocatedDiscountMinor = 0n;
+      let sumVendorTotalsMinor = 0n;
+
+      for (const vendorOrder of createdVendorOrders) {
+        const discount = allocations.get(vendorOrder.id) ?? 0n;
+        const commissionBase = vendorOrder.subtotalMinor - discount;
+        const commission = rateOfFloor(commissionBase, COMMISSION_RATE);
+        const payout = commissionBase - commission;
+        const vendorTotal = commissionBase + vendorOrder.shippingMinor;
+
+        await tx.vendorOrder.update({
+          where: { id: vendorOrder.id },
+          data: {
+            discountAmount: fromMinorUnits(discount, exponent),
+            commissionAmount: fromMinorUnits(commission, exponent),
+            vendorPayout: fromMinorUnits(payout, exponent),
+            total: fromMinorUnits(vendorTotal, exponent),
+          },
+        });
+
+        allocatedDiscountMinor += discount;
+        sumVendorTotalsMinor += vendorTotal;
+
+        for (const item of vendorOrder.items) {
+          const unitMinor = toMinorUnits(item.listing.price, exponent);
           await tx.orderItem.create({
             data: {
               orderId: order.id,
               vendorOrderId: vendorOrder.id,
               listingId: item.listingId,
-              vendorId,
+              vendorId: item.listing.vendorId,
               productName: item.listing.variant?.product?.name ?? 'Product',
               quantity: item.quantity,
               unitPrice: item.listing.price,
-              discountAmount: toDecimal(0),
-              lineTotal: toDecimal(item.listing.price).times(item.quantity),
+              discountAmount: fromMinorUnits(0n, exponent),
+              lineTotal: fromMinorUnits(unitMinor * BigInt(item.quantity), exponent),
             },
           });
         }
       }
 
-      for (const item of cart.items) {
-        if (item.listing.inventory) {
-          await tx.inventoryItem.update({
-            where: { listingId: item.listingId },
-            data: { reserved: { increment: item.quantity } },
-          });
-        }
+      const orderTotalMinor = totalEligibleMinor - discountMinor + shippingTotalMinor;
+
+      if (allocatedDiscountMinor !== discountMinor || sumVendorTotalsMinor !== orderTotalMinor) {
+        throw new InternalServerErrorException('Order totals did not reconcile.');
       }
 
+      await tx.order.update({
+        where: { id: order.id },
+        data: {
+          discountTotal: fromMinorUnits(discountMinor, exponent),
+          shippingTotal: fromMinorUnits(shippingTotalMinor, exponent),
+          total: fromMinorUnits(orderTotalMinor, exponent),
+        },
+      });
+
       if (coupon) {
-        await tx.coupon.update({
-          where: { id: coupon.id },
-          data: { redemptionCount: { increment: 1 } },
-        });
-        await tx.couponRedemption.create({
-          data: {
-            couponId: coupon.id,
-            orderId: order.id,
-            userId,
-            discountAmount: toDecimal(discountTotal),
-          },
-        });
+        // Atomic conditional claim: the row is incremented only while the
+        // global limit is still free. A concurrent checkout blocks on the row
+        // lock and then re-evaluates the condition, so the limit cannot be
+        // exceeded. The surrounding transaction rolls the claim back if any
+        // later step, including the redemption insert, fails.
+        const claimed = await tx.$executeRaw`
+          UPDATE coupons
+          SET redemption_count = redemption_count + 1, updated_at = NOW()
+          WHERE id = ${coupon.id}::uuid
+            AND (max_redemptions IS NULL OR redemption_count < max_redemptions)
+        `;
+        if (claimed === 0) {
+          throw new BadRequestException('Coupon redemption limit reached.');
+        }
+        try {
+          await tx.couponRedemption.create({
+            data: {
+              couponId: coupon.id,
+              orderId: order.id,
+              userId,
+              discountAmount: fromMinorUnits(discountMinor, exponent),
+            },
+          });
+        } catch (error) {
+          // The (coupon, order) unique constraint guarantees one redemption
+          // record per order. A collision means this order was already
+          // redeemed, so the checkout fails instead of double-counting.
+          if (error && (error as { code?: string }).code === 'P2002') {
+            throw new BadRequestException('Coupon redemption already recorded for this order.');
+          }
+          throw error;
+        }
       }
 
       await tx.cartItem.deleteMany({ where: { cartId: cart.id } });
@@ -256,7 +358,7 @@ export class OrdersService {
           orderId: order.id,
           provider: this.configService.getOrThrow<PaymentConfig>('payment').provider,
           status: 'PENDING',
-          amount: toDecimal(total),
+          amount: fromMinorUnits(orderTotalMinor, exponent),
           currency,
         },
       });
@@ -313,6 +415,7 @@ export class OrdersService {
 
     return this.prisma.$transaction(async (tx) => {
       let refundReused = false;
+      let usageReleaseAllowed = false;
 
       if (order.status === 'CONFIRMED') {
         const payment = order.payments.find((p) => p.status === 'PAID');
@@ -320,6 +423,7 @@ export class OrdersService {
           const existingRefund = await tx.refund.findFirst({ where: { orderId } });
           if (existingRefund) {
             refundReused = true;
+            usageReleaseAllowed = existingRefund.status === 'SUCCEEDED';
           } else {
             try {
               await tx.refund.create({
@@ -331,11 +435,13 @@ export class OrdersService {
                   reason: 'Order cancelled before shipment.',
                 },
               });
+              usageReleaseAllowed = true;
             } catch (error) {
               if (error && (error as { code?: string }).code === 'P2002') {
                 const latest = await tx.refund.findFirst({ where: { orderId } });
                 if (!latest) throw error;
                 refundReused = true;
+                usageReleaseAllowed = latest.status === 'SUCCEEDED';
               } else {
                 throw error;
               }
@@ -345,10 +451,16 @@ export class OrdersService {
         }
       } else {
         await tx.payment.updateMany({ where: { orderId, status: 'PENDING' }, data: { status: 'FAILED' } });
+        // Fully cancelled before payment: the coupon usage is released now.
+        usageReleaseAllowed = true;
       }
 
       await tx.order.update({ where: { id: orderId }, data: { status: 'CANCELLED' } });
       await tx.vendorOrder.updateMany({ where: { orderId }, data: { status: 'CANCELLED' } });
+
+      if (usageReleaseAllowed) {
+        await releaseCouponRedemption(tx, orderId);
+      }
 
       if (!refundReused) {
         for (const item of order.items) {

@@ -14,6 +14,7 @@ export class CouponsService {
     discountType: 'PERCENTAGE' | 'FIXED_AMOUNT';
     discountValue: number;
     maxRedemptions?: number;
+    perUserLimit?: number;
     startsAt?: Date;
     endsAt?: Date;
   }): Promise<unknown> {
@@ -23,6 +24,7 @@ export class CouponsService {
         discountType: data.discountType,
         discountValue: data.discountValue,
         maxRedemptions: data.maxRedemptions,
+        perUserLimit: data.perUserLimit,
         startsAt: data.startsAt,
         endsAt: data.endsAt,
         status: 'ACTIVE',
@@ -30,7 +32,7 @@ export class CouponsService {
     });
   }
 
-  async update(id: string, data: Partial<{ discountValue: number; maxRedemptions: number; endsAt: Date; status: 'ACTIVE' | 'INACTIVE' }>): Promise<unknown> {
+  async update(id: string, data: Partial<{ discountValue: number; maxRedemptions: number; perUserLimit: number; endsAt: Date; status: 'ACTIVE' | 'INACTIVE' }>): Promise<unknown> {
     const existing = await this.prisma.coupon.findUnique({ where: { id } });
     if (!existing) throw new NotFoundException('Coupon not found.');
     return this.prisma.coupon.update({ where: { id }, data: data as never });

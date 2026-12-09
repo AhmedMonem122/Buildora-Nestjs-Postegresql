@@ -28,6 +28,7 @@ export class CouponsController {
       discountType: dto.discountType,
       discountValue: dto.discountValue,
       maxRedemptions: dto.maxRedemptions,
+      perUserLimit: dto.perUserLimit,
       startsAt: dto.startsAt ? new Date(dto.startsAt) : undefined,
       endsAt: dto.endsAt ? new Date(dto.endsAt) : undefined,
     });

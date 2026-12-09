@@ -1,4 +1,3 @@
-import { Prisma } from '../../generated/prisma/client.js';
 import type Stripe from 'stripe';
 import type {
   CreatePaymentIntentInput,
@@ -7,10 +6,7 @@ import type {
   CreatedRefund,
   PaymentProvider,
 } from './payment-provider.js';
-
-function minorUnits(value: Prisma.Decimal | number): number {
-  return new Prisma.Decimal(value).mul(100).round().toNumber();
-}
+import { stripeAmount, stripeChargeAmount, stripeCurrencyCode } from './stripe-currency.js';
 
 export class StripePaymentProvider implements PaymentProvider {
   constructor(
@@ -23,8 +19,8 @@ export class StripePaymentProvider implements PaymentProvider {
   async createPaymentIntent(input: CreatePaymentIntentInput): Promise<CreatedPaymentIntent> {
     const paymentIntent = await this.stripe.paymentIntents.create(
       {
-        amount: minorUnits(input.amount),
-        currency: input.currency.toLowerCase(),
+        amount: stripeChargeAmount(input.amount, input.currency),
+        currency: stripeCurrencyCode(input.currency),
         metadata: {
           orderId: input.orderId,
           paymentId: input.paymentId,
@@ -65,7 +61,7 @@ export class StripePaymentProvider implements PaymentProvider {
     const refund = await this.stripe.refunds.create(
       {
         payment_intent: input.providerPaymentId,
-        amount: minorUnits(input.amount),
+        amount: stripeAmount(input.amount, input.currency),
         metadata,
       },
       { idempotencyKey: input.idempotencyKey ?? `buildora_refund_${input.orderId}` },
