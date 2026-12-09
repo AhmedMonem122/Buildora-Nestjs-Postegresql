@@ -285,6 +285,7 @@ model Vendor {
   invitations    VendorInvitation[]
   securityEvents SecurityEvent[]
   listings       VendorListing[]
+  shippingRates  VendorShippingRate[]
   rfqQuotes      RfqQuote[]
   vendorOrders   VendorOrder[]
   orderItems     OrderItem[]
@@ -690,6 +691,25 @@ model VendorListing {
 }
 
 // ---------------------------------------------------------------------------
+// Commerce: vendor-defined shipping rates (one authoritative fee per
+// vendor and currency; snapshotted onto VendorOrder at checkout)
+// ---------------------------------------------------------------------------
+
+model VendorShippingRate {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  vendorId  String   @map("vendor_id") @db.Uuid
+  currency  String   @db.VarChar(3)
+  fee       Decimal  @db.Decimal(19, 4)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  vendor Vendor @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+
+  @@unique([vendorId, currency])
+  @@map("vendor_shipping_rates")
+}
+
+// ---------------------------------------------------------------------------
 // Commerce: inventory (per vendor listing)
 // ---------------------------------------------------------------------------
 
@@ -970,6 +990,7 @@ model VendorOrder {
   orderId         String            @map("order_id") @db.Uuid
   vendorId        String            @map("vendor_id") @db.Uuid
   status          VendorOrderStatus @default(PENDING)
+  currency        String            @db.VarChar(3)
   productSubtotal Decimal           @map("product_subtotal") @db.Decimal(19, 4)
   discountAmount  Decimal           @map("discount_amount") @db.Decimal(19, 4)
   shippingFee     Decimal           @map("shipping_fee") @db.Decimal(19, 4)
@@ -1163,6 +1184,13 @@ enum CouponDiscountType {
   @@map("coupon_discount_type")
 }
 
+enum CouponRedemptionStatus {
+  ACTIVE
+  RELEASED
+
+  @@map("coupon_redemption_status")
+}
+
 model Coupon {
   id             String             @id @default(uuid(7)) @db.Uuid
   code           String             @unique @db.VarChar(64)
@@ -1171,6 +1199,7 @@ model Coupon {
   discountValue  Decimal            @map("discount_value") @db.Decimal(19, 4)
   maxRedemptions Int?               @map("max_redemptions")
   redemptionCount Int               @default(0) @map("redemption_count")
+  perUserLimit   Int?               @map("per_user_limit")
   startsAt       DateTime?          @map("starts_at") @db.Timestamptz(3)
   endsAt         DateTime?          @map("ends_at") @db.Timestamptz(3)
   createdAt      DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
@@ -1183,19 +1212,23 @@ model Coupon {
 }
 
 model CouponRedemption {
-  id             String   @id @default(uuid(7)) @db.Uuid
-  couponId       String   @map("coupon_id") @db.Uuid
-  orderId        String   @map("order_id") @db.Uuid
-  userId         String   @map("user_id") @db.Uuid
-  discountAmount Decimal  @map("discount_amount") @db.Decimal(19, 4)
-  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  id             String                 @id @default(uuid(7)) @db.Uuid
+  couponId       String                 @map("coupon_id") @db.Uuid
+  orderId        String                 @map("order_id") @db.Uuid
+  userId         String                 @map("user_id") @db.Uuid
+  discountAmount Decimal                @map("discount_amount") @db.Decimal(19, 4)
+  status         CouponRedemptionStatus @default(ACTIVE) @map("status")
+  releasedAt     DateTime?              @map("released_at") @db.Timestamptz(3)
+  createdAt      DateTime               @default(now()) @map("created_at") @db.Timestamptz(3)
 
   coupon Coupon @relation(fields: [couponId], references: [id], onDelete: Restrict)
   order  Order  @relation(fields: [orderId], references: [id], onDelete: Cascade)
   user   User   @relation(fields: [userId], references: [id], onDelete: Restrict)
 
+  @@unique([couponId, orderId])
   @@index([couponId])
   @@index([userId])
+  @@index([couponId, userId, status])
   @@map("coupon_redemptions")
 }
 
