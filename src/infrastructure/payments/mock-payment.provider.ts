@@ -1,5 +1,6 @@
 import type Stripe from 'stripe';
 import type {
+  CancelPaymentIntentResult,
   CreatePaymentIntentInput,
   CreateRefundInput,
   CreatedPaymentIntent,
@@ -24,6 +25,17 @@ export class MockPaymentProvider implements PaymentProvider {
       providerPaymentId,
       clientSecret: null,
     };
+  }
+
+  async findPaymentIntentForPayment(_paymentId: string): Promise<CreatedPaymentIntent | null> {
+    // The mock provider never loses an intent, so no provider-side lookup is needed.
+    return null;
+  }
+
+  async cancelPaymentIntent(providerPaymentId: string): Promise<CancelPaymentIntentResult> {
+    // The mock provider has no asynchronous money movement, so cancellation is
+    // always confirmed immediately. This keeps tests deterministic.
+    return { providerPaymentId, outcome: 'canceled', status: 'canceled' };
   }
 
   async createRefund(input: CreateRefundInput): Promise<CreatedRefund> {

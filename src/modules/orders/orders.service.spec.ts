@@ -4,8 +4,14 @@ import { OrdersService } from './orders.service.js';
 
 function makePrisma(): { prisma: any; tx: any } {
   const tx: any = {
-    order: { findFirst: vi.fn(), findUnique: vi.fn(), update: vi.fn() },
-    payment: { update: vi.fn(), updateMany: vi.fn() },
+    order: {
+      findFirst: vi.fn(),
+      findUnique: vi.fn(),
+      update: vi.fn(),
+      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+    },
+    payment: { update: vi.fn(), updateMany: vi.fn(), count: vi.fn().mockResolvedValue(0) },
+    paymentAttempt: { findFirst: vi.fn().mockResolvedValue(null) },
     refund: { findFirst: vi.fn(), create: vi.fn() },
     vendorOrder: { updateMany: vi.fn() },
     inventoryItem: { findUnique: vi.fn(), update: vi.fn() },
@@ -14,6 +20,7 @@ function makePrisma(): { prisma: any; tx: any } {
       updateMany: vi.fn().mockResolvedValue({ count: 0 }),
     },
     $executeRaw: vi.fn().mockResolvedValue(1),
+    $queryRaw: vi.fn().mockResolvedValue([{ id: 'order-1', status: 'PENDING' }]),
   };
   const prisma: any = { ...tx, $transaction: vi.fn(async (cb: any) => cb(tx)) };
   return { prisma, tx };
@@ -130,7 +137,11 @@ describe('OrdersService', () => {
     const made = makePrisma();
     prisma = made.prisma;
     tx = made.tx;
-    paymentsService = { refund: vi.fn() };
+    paymentsService = {
+      refund: vi.fn(),
+      cancelPaymentIntent: vi.fn().mockResolvedValue({ outcome: 'canceled', status: 'canceled' }),
+      resolvePendingPaymentIntent: vi.fn().mockResolvedValue('pi_recovered'),
+    };
   });
 
   it('uses the real payment refund path when cancelling a Stripe-paid order', async () => {
@@ -247,6 +258,7 @@ describe('OrdersService', () => {
     };
     prisma.order.findFirst
       .mockResolvedValueOnce(order)
+      .mockResolvedValueOnce(order)
       .mockResolvedValueOnce({ ...order, status: 'CANCELLED' });
     prisma.order.findUnique.mockResolvedValue({ id: 'order-1', status: 'CANCELLED' });
     tx.refund.findFirst.mockResolvedValue(null);
@@ -294,6 +306,7 @@ describe('OrdersService', () => {
     };
     prisma.order.findFirst
       .mockResolvedValueOnce(order)
+      .mockResolvedValueOnce(order)
       .mockResolvedValueOnce({ ...order, status: 'CANCELLED' });
     prisma.order.findUnique.mockResolvedValue({ id: 'order-1', status: 'CANCELLED' });
     tx.couponRedemption.findFirst
@@ -324,6 +337,228 @@ describe('OrdersService', () => {
     const service = new (OrdersService as any)(prisma, { getOrThrow: vi.fn() }, paymentsService);
     await service.cancelOrder('user-1', 'order-1');
 
+    expect(tx.couponRedemption.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('cancels the Stripe PaymentIntent before releasing coupon usage', async () => {
+    const order = {
+      id: 'order-1',
+      status: 'PENDING',
+      items: [],
+      payments: [
+        { id: 'payment-1', status: 'PENDING', provider: 'stripe', providerPaymentId: 'pi_1' },
+      ],
+      vendorOrders: [],
+    };
+    prisma.order.findFirst.mockResolvedValue(order);
+    prisma.order.findUnique.mockResolvedValue({ id: 'order-1', status: 'CANCELLED' });
+    paymentsService.cancelPaymentIntent.mockResolvedValue({ outcome: 'canceled', status: 'canceled' });
+    tx.couponRedemption.findFirst.mockResolvedValue({ id: 'redemption-1', couponId: 'coupon-1' });
+    tx.couponRedemption.updateMany.mockResolvedValue({ count: 1 });
+
+    const service = new (OrdersService as any)(prisma, { getOrThrow: vi.fn() }, paymentsService);
+    await service.cancelOrder('user-1', 'order-1');
+
+    expect(paymentsService.cancelPaymentIntent).toHaveBeenCalledWith('pi_1');
+    expect(tx.payment.updateMany).toHaveBeenCalledWith({
+      where: { orderId: 'order-1', status: 'PENDING' },
+      data: { status: 'FAILED' },
+    });
+    expect(tx.order.updateMany).toHaveBeenCalledWith({
+      where: { id: 'order-1', status: { in: ['PENDING', 'CONFIRMED'] } },
+      data: { status: 'CANCELLED' },
+    });
+    expect(tx.couponRedemption.updateMany).toHaveBeenCalledTimes(1);
+    expect(tx.$executeRaw).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not release coupon usage when the PaymentIntent already succeeded', async () => {
+    const order = {
+      id: 'order-1',
+      status: 'PENDING',
+      items: [],
+      payments: [
+        { id: 'payment-1', status: 'PENDING', provider: 'stripe', providerPaymentId: 'pi_1' },
+      ],
+      vendorOrders: [],
+    };
+    prisma.order.findFirst.mockResolvedValue(order);
+    paymentsService.cancelPaymentIntent.mockResolvedValue({ outcome: 'succeeded', status: 'succeeded' });
+
+    const service = new (OrdersService as any)(prisma, { getOrThrow: vi.fn() }, paymentsService);
+    await expect(service.cancelOrder('user-1', 'order-1')).rejects.toMatchObject({
+      response: { code: 'ORDER_PAYMENT_ALREADY_SUCCEEDED' },
+    });
+
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(tx.couponRedemption.updateMany).not.toHaveBeenCalled();
+    expect(tx.order.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('keeps the redemption ACTIVE when provider cancellation is unconfirmed', async () => {
+    const order = {
+      id: 'order-1',
+      status: 'PENDING',
+      items: [],
+      payments: [
+        { id: 'payment-1', status: 'PENDING', provider: 'stripe', providerPaymentId: 'pi_1' },
+      ],
+      vendorOrders: [],
+    };
+    prisma.order.findFirst.mockResolvedValue(order);
+    paymentsService.cancelPaymentIntent.mockResolvedValue({ outcome: 'uncertain', status: 'processing' });
+
+    const service = new (OrdersService as any)(prisma, { getOrThrow: vi.fn() }, paymentsService);
+    await expect(service.cancelOrder('user-1', 'order-1')).rejects.toMatchObject({
+      response: { code: 'PAYMENT_CANCELLATION_UNCONFIRMED' },
+    });
+
+    expect(tx.payment.updateMany).not.toHaveBeenCalled();
+    expect(tx.couponRedemption.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('rejects cancellation when a local payment became paid concurrently', async () => {
+    const order = {
+      id: 'order-1',
+      status: 'PENDING',
+      items: [],
+      payments: [{ id: 'payment-1', status: 'PENDING', provider: 'mock' }],
+      vendorOrders: [],
+    };
+    prisma.order.findFirst.mockResolvedValue(order);
+    tx.payment.count.mockResolvedValueOnce(1);
+
+    const service = new (OrdersService as any)(prisma, { getOrThrow: vi.fn() }, paymentsService);
+    await expect(service.cancelOrder('user-1', 'order-1')).rejects.toMatchObject({
+      response: { code: 'ORDER_STATE_CHANGED' },
+    });
+
+    expect(tx.order.updateMany).not.toHaveBeenCalled();
+    expect(tx.couponRedemption.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('rejects a stale cancellation when the conditional order update matches no row', async () => {
+    const order = {
+      id: 'order-1',
+      status: 'PENDING',
+      items: [],
+      payments: [{ id: 'payment-1', status: 'PENDING', provider: 'mock' }],
+      vendorOrders: [],
+    };
+    prisma.order.findFirst.mockResolvedValue(order);
+    tx.order.updateMany.mockResolvedValue({ count: 0 });
+    tx.order.findUnique.mockResolvedValue({ id: 'order-1', status: 'CONFIRMED' });
+
+    const service = new (OrdersService as any)(prisma, { getOrThrow: vi.fn() }, paymentsService);
+    await expect(service.cancelOrder('user-1', 'order-1')).rejects.toMatchObject({
+      response: { code: 'ORDER_STATE_CHANGED' },
+    });
+
+    expect(tx.couponRedemption.updateMany).not.toHaveBeenCalled();
+    expect(tx.inventoryItem.update).not.toHaveBeenCalled();
+  });
+
+  it('treats a second cancellation attempt as a no-op', async () => {
+    const order = {
+      id: 'order-1',
+      status: 'PENDING',
+      items: [],
+      payments: [{ id: 'payment-1', status: 'PENDING', provider: 'stripe', providerPaymentId: 'pi_1' }],
+      vendorOrders: [],
+    };
+    prisma.order.findFirst
+      .mockResolvedValueOnce(order)
+      .mockResolvedValueOnce(order)
+      .mockResolvedValueOnce({ ...order, status: 'CANCELLED' });
+    prisma.order.findUnique.mockResolvedValue({ id: 'order-1', status: 'CANCELLED' });
+    paymentsService.cancelPaymentIntent.mockResolvedValue({ outcome: 'canceled', status: 'canceled' });
+    tx.couponRedemption.findFirst.mockResolvedValue({ id: 'redemption-1', couponId: 'coupon-1' });
+    tx.couponRedemption.updateMany.mockResolvedValue({ count: 1 });
+
+    const service = new (OrdersService as any)(prisma, { getOrThrow: vi.fn() }, paymentsService);
+    await service.cancelOrder('user-1', 'order-1');
+    await service.cancelOrder('user-1', 'order-1');
+
+    expect(paymentsService.cancelPaymentIntent).toHaveBeenCalledTimes(1);
+    expect(tx.couponRedemption.updateMany).toHaveBeenCalledTimes(1);
+    expect(tx.$executeRaw).toHaveBeenCalledTimes(1);
+  });
+
+  it('recovers and cancels an unresolved PaymentIntent before releasing coupon usage', async () => {
+    const order = {
+      id: 'order-1',
+      status: 'PENDING',
+      items: [],
+      payments: [
+        {
+          id: 'payment-1',
+          status: 'PENDING',
+          provider: 'stripe',
+          providerPaymentId: null,
+          attempts: [{ id: 'attempt-1', status: 'PENDING' }],
+        },
+      ],
+      vendorOrders: [],
+    };
+    prisma.order.findFirst.mockResolvedValue(order);
+    prisma.order.findUnique.mockResolvedValue({ id: 'order-1', status: 'CANCELLED' });
+    paymentsService.resolvePendingPaymentIntent.mockResolvedValue('pi_recovered');
+    paymentsService.cancelPaymentIntent.mockResolvedValue({ outcome: 'canceled', status: 'canceled' });
+    tx.couponRedemption.findFirst.mockResolvedValue({ id: 'redemption-1', couponId: 'coupon-1' });
+    tx.couponRedemption.updateMany.mockResolvedValue({ count: 1 });
+
+    const service = new (OrdersService as any)(prisma, { getOrThrow: vi.fn() }, paymentsService);
+    await service.cancelOrder('user-1', 'order-1');
+
+    expect(paymentsService.resolvePendingPaymentIntent).toHaveBeenCalledWith('payment-1');
+    expect(paymentsService.cancelPaymentIntent).toHaveBeenCalledWith('pi_recovered');
+    expect(tx.couponRedemption.updateMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not release coupon usage while a payment initiation appears in the transaction', async () => {
+    const order = {
+      id: 'order-1',
+      status: 'PENDING',
+      items: [],
+      payments: [{ id: 'payment-1', status: 'PENDING', provider: 'mock' }],
+      vendorOrders: [],
+    };
+    prisma.order.findFirst.mockResolvedValue(order);
+    tx.paymentAttempt.findFirst.mockResolvedValue({ id: 'attempt-race', status: 'PENDING' });
+
+    const service = new (OrdersService as any)(prisma, { getOrThrow: vi.fn() }, paymentsService);
+    await expect(service.cancelOrder('user-1', 'order-1')).rejects.toMatchObject({
+      response: { code: 'PAYMENT_CANCELLATION_UNCONFIRMED' },
+    });
+
+    expect(tx.order.updateMany).not.toHaveBeenCalled();
+    expect(tx.couponRedemption.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('does not release coupon usage when an uncancelled intent appears after the preflight', async () => {
+    const orderWithoutIntent = {
+      id: 'order-1',
+      status: 'PENDING',
+      items: [],
+      payments: [{ id: 'payment-1', status: 'PENDING', provider: 'stripe', providerPaymentId: null }],
+      vendorOrders: [],
+    };
+    const orderWithIntent = {
+      ...orderWithoutIntent,
+      payments: [
+        { id: 'payment-1', status: 'PENDING', provider: 'stripe', providerPaymentId: 'pi_race' },
+      ],
+    };
+    prisma.order.findFirst
+      .mockResolvedValueOnce(orderWithoutIntent)
+      .mockResolvedValueOnce(orderWithIntent);
+
+    const service = new (OrdersService as any)(prisma, { getOrThrow: vi.fn() }, paymentsService);
+    await expect(service.cancelOrder('user-1', 'order-1')).rejects.toMatchObject({
+      response: { code: 'PAYMENT_CANCELLATION_UNCONFIRMED' },
+    });
+
+    expect(paymentsService.cancelPaymentIntent).not.toHaveBeenCalled();
     expect(tx.couponRedemption.updateMany).not.toHaveBeenCalled();
   });
 

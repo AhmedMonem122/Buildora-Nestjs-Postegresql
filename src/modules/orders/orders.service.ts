@@ -1,8 +1,10 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   InternalServerErrorException,
   NotFoundException,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { Prisma } from '../../generated/prisma/client.js';
 import type { Coupon } from '../../generated/prisma/client.js';
@@ -387,77 +389,243 @@ export class OrdersService {
     return order;
   }
 
-  async cancelOrder(userId: string, orderId: string): Promise<unknown> {
-    const order = await this.prisma.order.findFirst({
-      where: { id: orderId, userId },
-      include: { vendorOrders: { include: { shipment: true } }, items: true, payments: true },
+  private loadCancelledOrder(orderId: string): Promise<unknown> {
+    return this.prisma.order.findUnique({
+      where: { id: orderId },
+      include: { items: true, vendorOrders: true, payments: { include: { refunds: true } } },
     });
-    if (!order) throw new NotFoundException('Order not found.');
-    if (order.status === 'CANCELLED') return order;
-    if (order.status === 'COMPLETED') throw new BadRequestException('Completed orders cannot be cancelled.');
+  }
 
-    const shipmentStarted = order.vendorOrders.some(
+  private shipmentStarted(
+    vendorOrders: { shipment?: { status: string } | null }[],
+  ): boolean {
+    return vendorOrders.some(
       (vo) => vo.shipment && (vo.shipment.status === 'SHIPPED' || vo.shipment.status === 'DELIVERED'),
     );
-    if (shipmentStarted) {
+  }
+
+  async cancelOrder(userId: string, orderId: string): Promise<unknown> {
+    // Preflight only. It rejects requests that cannot succeed, but it never
+    // decides the state transition: that decision is made again under a row
+    // lock inside the transaction below.
+    const preflight = await this.prisma.order.findFirst({
+      where: { id: orderId, userId },
+      include: {
+        vendorOrders: { include: { shipment: true } },
+        payments: { include: { attempts: true } },
+      },
+    });
+    if (!preflight) throw new NotFoundException('Order not found.');
+    if (preflight.status === 'CANCELLED') return this.loadCancelledOrder(orderId);
+    if (preflight.status === 'COMPLETED') {
+      throw new BadRequestException('Completed orders cannot be cancelled.');
+    }
+    if (this.shipmentStarted(preflight.vendorOrders)) {
       throw new BadRequestException('Cancellation is unavailable after shipment starts.');
     }
 
-    const paidStripePayment = order.payments.find((p) => p.status === 'PAID' && p.provider === 'stripe');
+    const paidStripePayment = preflight.payments.find(
+      (p) => p.status === 'PAID' && p.provider === 'stripe',
+    );
     if (paidStripePayment) {
       if (!this.paymentsService) throw new BadRequestException('Payment service is unavailable.');
       await this.paymentsService.refund(userId, orderId, 'Order cancelled before shipment.');
-      return this.prisma.order.findUnique({
-        where: { id: orderId },
-        include: { items: true, vendorOrders: true, payments: { include: { refunds: true } } },
-      });
+      return this.loadCancelledOrder(orderId);
+    }
+
+    // A Stripe PaymentIntent can still succeed until Stripe itself confirms the
+    // cancellation. The provider call happens before the transaction because it
+    // cannot be held inside one. Only a confirmed `canceled` state allows the
+    // coupon usage to be released later.
+    const stripePayments = preflight.payments.filter(
+      (p) => p.provider === 'stripe' && p.status !== 'REFUNDED',
+    );
+    const stripePayment =
+      stripePayments.find((p) => p.providerPaymentId) ?? stripePayments[0];
+    let providerPaymentId = stripePayment?.providerPaymentId ?? null;
+    if (stripePayment && !providerPaymentId) {
+      const initiationPending = (stripePayment.attempts ?? []).some(
+        (a) => a.status === 'PENDING',
+      );
+      if (initiationPending) {
+        if (!this.paymentsService) throw new BadRequestException('Payment service is unavailable.');
+        // A payment initiation may be unresolved, for example after a crash
+        // between the Stripe call and the local write. Stripe uses one stable
+        // idempotency key per payment, so this returns the very intent that
+        // initiation created, or creates the one that never reached Stripe.
+        // Either way the intent is cancelled below and never exposed.
+        try {
+          providerPaymentId =
+            await this.paymentsService.resolvePendingPaymentIntent(stripePayment.id);
+        } catch {
+          throw new ServiceUnavailableException({
+            code: ERROR_CODES.PAYMENT_CANCELLATION_UNCONFIRMED,
+            message:
+              'An unresolved payment initiation could not be recovered. The order was not cancelled and coupon usage was not released; retry later.',
+          });
+        }
+      }
+    }
+
+    let confirmedCancelId: string | null = null;
+    if (providerPaymentId) {
+      if (!this.paymentsService) throw new BadRequestException('Payment service is unavailable.');
+      const result = (await this.paymentsService.cancelPaymentIntent(
+        providerPaymentId,
+      )) as { outcome: 'canceled' | 'succeeded' | 'uncertain'; status?: string };
+
+      if (result.outcome === 'succeeded') {
+        // The money was taken. Do not cancel and do not release the coupon; a
+        // retry takes the approved full-refund path.
+        throw new ConflictException({
+          code: ERROR_CODES.ORDER_PAYMENT_ALREADY_SUCCEEDED,
+          message:
+            'The payment already succeeded. The order was not cancelled and coupon usage was not released; retry to start the full refund.',
+        });
+      }
+      if (result.outcome !== 'canceled') {
+        // Processing, captured, or unknown: the payment may still succeed.
+        throw new ServiceUnavailableException({
+          code: ERROR_CODES.PAYMENT_CANCELLATION_UNCONFIRMED,
+          message:
+            'The payment could not be confirmed as cancelled. The order was not cancelled and coupon usage was not released; retry later.',
+        });
+      }
+      confirmedCancelId = providerPaymentId;
     }
 
     return this.prisma.$transaction(async (tx) => {
-      let refundReused = false;
-      let usageReleaseAllowed = false;
+      // Serialize concurrent cancellation attempts for this order. The lock
+      // makes the re-read below authoritative for this order row.
+      const locked = await tx.$queryRaw<{ id: string; status: string }[]>`
+        SELECT id, status FROM orders WHERE id = ${orderId}::uuid FOR UPDATE
+      `;
+      if (locked.length === 0) throw new NotFoundException('Order not found.');
 
-      if (order.status === 'CONFIRMED') {
-        const payment = order.payments.find((p) => p.status === 'PAID');
-        if (payment) {
-          const existingRefund = await tx.refund.findFirst({ where: { orderId } });
-          if (existingRefund) {
-            refundReused = true;
-            usageReleaseAllowed = existingRefund.status === 'SUCCEEDED';
-          } else {
-            try {
-              await tx.refund.create({
-                data: {
-                  paymentId: payment.id,
-                  orderId,
-                  amount: payment.amount,
-                  status: 'SUCCEEDED',
-                  reason: 'Order cancelled before shipment.',
-                },
-              });
-              usageReleaseAllowed = true;
-            } catch (error) {
-              if (error && (error as { code?: string }).code === 'P2002') {
-                const latest = await tx.refund.findFirst({ where: { orderId } });
-                if (!latest) throw error;
-                refundReused = true;
-                usageReleaseAllowed = latest.status === 'SUCCEEDED';
-              } else {
-                throw error;
-              }
+      const order = await tx.order.findFirst({
+        where: { id: orderId, userId },
+        include: {
+          vendorOrders: { include: { shipment: true } },
+          items: true,
+          payments: { include: { attempts: true } },
+        },
+      });
+      if (!order) throw new NotFoundException('Order not found.');
+
+      if (order.status === 'CANCELLED') return this.loadCancelledOrder(orderId);
+      if (order.status === 'COMPLETED') {
+        throw new BadRequestException('Completed orders cannot be cancelled.');
+      }
+      if (this.shipmentStarted(order.vendorOrders)) {
+        throw new BadRequestException('Cancellation is unavailable after shipment starts.');
+      }
+
+      if (order.payments.some((p) => p.status === 'PAID' && p.provider === 'stripe')) {
+        throw new ConflictException({
+          code: ERROR_CODES.ORDER_STATE_CHANGED,
+          message:
+            'The payment succeeded while the cancellation started. The order was not cancelled; retry to start the full refund.',
+        });
+      }
+
+      // Never release coupon usage while a payment initiation is unresolved or
+      // while an intent exists that this cancellation did not confirm as
+      // cancelled. The transaction rolls back and the caller retries.
+      const pendingInitiation = await tx.paymentAttempt.findFirst({
+        where: { orderId, status: 'PENDING' },
+      });
+      const unconfirmedIntent = order.payments.some(
+        (p) =>
+          p.provider === 'stripe' &&
+          p.status !== 'REFUNDED' &&
+          p.providerPaymentId !== null &&
+          p.providerPaymentId !== confirmedCancelId,
+      );
+      if (pendingInitiation || unconfirmedIntent) {
+        throw new ServiceUnavailableException({
+          code: ERROR_CODES.PAYMENT_CANCELLATION_UNCONFIRMED,
+          message:
+            'A payment initiation is unresolved. The order was not cancelled and coupon usage was not released; retry later.',
+        });
+      }
+
+      let refundReused = false;
+      // Assigned on every branch below before it is read.
+      let usageReleaseAllowed: boolean;
+      const paidPayment = order.payments.find((p) => p.status === 'PAID');
+
+      if (paidPayment) {
+        // Only the deterministic mock provider reaches this branch: a paid
+        // Stripe payment was refunded before the transaction started.
+        const existingRefund = await tx.refund.findFirst({ where: { orderId } });
+        if (existingRefund) {
+          refundReused = true;
+          usageReleaseAllowed = existingRefund.status === 'SUCCEEDED';
+        } else {
+          try {
+            await tx.refund.create({
+              data: {
+                paymentId: paidPayment.id,
+                orderId,
+                amount: paidPayment.amount,
+                status: 'SUCCEEDED',
+                reason: 'Order cancelled before shipment.',
+              },
+            });
+            usageReleaseAllowed = true;
+          } catch (error) {
+            if (error && (error as { code?: string }).code === 'P2002') {
+              const latest = await tx.refund.findFirst({ where: { orderId } });
+              if (!latest) throw error;
+              refundReused = true;
+              usageReleaseAllowed = latest.status === 'SUCCEEDED';
+            } else {
+              throw error;
             }
           }
-          await tx.payment.update({ where: { id: payment.id }, data: { status: 'REFUNDED' } });
         }
+        await tx.payment.updateMany({
+          where: { id: paidPayment.id, status: 'PAID' },
+          data: { status: 'REFUNDED' },
+        });
       } else {
+        // No paid payment in the locked snapshot. Stop the pending payment with
+        // a conditional update, then prove that no payment is paid before the
+        // coupon usage is released.
         await tx.payment.updateMany({ where: { orderId, status: 'PENDING' }, data: { status: 'FAILED' } });
-        // Fully cancelled before payment: the coupon usage is released now.
+        const stillPaid = await tx.payment.count({ where: { orderId, status: 'PAID' } });
+        if (stillPaid > 0) {
+          throw new ConflictException({
+            code: ERROR_CODES.ORDER_STATE_CHANGED,
+            message:
+              'The payment succeeded while the cancellation ran. The order was not cancelled; retry to start the full refund.',
+          });
+        }
+        // Cancelled before payment: the coupon usage is released now.
         usageReleaseAllowed = true;
       }
 
-      await tx.order.update({ where: { id: orderId }, data: { status: 'CANCELLED' } });
-      await tx.vendorOrder.updateMany({ where: { orderId }, data: { status: 'CANCELLED' } });
+      // Conditional transition: it fails if the order changed while this
+      // request was waiting for the lock or the provider.
+      const cancelled = await tx.order.updateMany({
+        where: { id: orderId, status: { in: ['PENDING', 'CONFIRMED'] } },
+        data: { status: 'CANCELLED' },
+      });
+      if (cancelled.count === 0) {
+        const latest = await tx.order.findUnique({ where: { id: orderId }, select: { status: true } });
+        if (latest?.status === 'CANCELLED') return this.loadCancelledOrder(orderId);
+        throw new ConflictException({
+          code: ERROR_CODES.ORDER_STATE_CHANGED,
+          message: 'The order state changed during cancellation. It was not cancelled; retry.',
+        });
+      }
 
+      await tx.vendorOrder.updateMany({
+        where: { orderId, status: { in: ['PENDING', 'CONFIRMED'] } },
+        data: { status: 'CANCELLED' },
+      });
+
+      // Reached only when the transaction proved payment cannot follow.
       if (usageReleaseAllowed) {
         await releaseCouponRedemption(tx, orderId);
       }
@@ -472,10 +640,7 @@ export class OrdersService {
         }
       }
 
-      return tx.order.findUnique({
-        where: { id: orderId },
-        include: { items: true, vendorOrders: true, payments: { include: { refunds: true } } },
-      });
+      return this.loadCancelledOrder(orderId);
     });
   }
 }

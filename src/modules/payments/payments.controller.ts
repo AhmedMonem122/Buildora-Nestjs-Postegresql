@@ -22,9 +22,17 @@ export class PaymentsController {
   constructor(private readonly service: PaymentsService) {}
 
   @Post('orders/:orderId/capture')
-  @ApiOperation({ summary: 'Capture or create a payment for an order' })
+  @ApiOperation({
+    summary: 'Capture or create a payment for an order',
+    description:
+      'Idempotent per payment. Stripe uses one stable PaymentIntent per payment, so retries never create a second intent. A transaction is never held while Stripe is called. If the order stops being payable during initiation, no client secret is returned and the intent is cancelled.',
+  })
   @ApiResponse({ status: 200, description: 'Payment captured (mock) or PaymentIntent created (Stripe).' })
   @ApiResponse({ status: 201, description: 'Payment captured (mock) or PaymentIntent created (Stripe).' })
+  @ApiResponse({
+    status: 409,
+    description: 'The order is no longer payable (ORDER_STATE_CHANGED). No payment session was issued.',
+  })
   async capture(
     @CurrentUser() user: AuthenticatedUser,
     @Param('orderId', new ParseUUIDPipe({ version: 7 })) orderId: string,

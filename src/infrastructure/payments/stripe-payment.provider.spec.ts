@@ -7,6 +7,8 @@ describe('StripePaymentProvider', () => {
     paymentIntents: {
       create: vi.fn(),
       retrieve: vi.fn(),
+      cancel: vi.fn(),
+      search: vi.fn(),
     },
     refunds: {
       create: vi.fn(),
@@ -41,6 +43,94 @@ describe('StripePaymentProvider', () => {
       expect.objectContaining({ idempotencyKey: 'buildora_payment_intent_payment-1' }),
     );
     expect(result).toEqual({ provider: 'stripe', providerPaymentId: 'pi_1', clientSecret: 'secret' });
+  });
+
+  it('cancels a cancellable PaymentIntent and reports the confirmed state', async () => {
+    stripe.paymentIntents.retrieve.mockResolvedValue({ id: 'pi_1', status: 'requires_payment_method' });
+    stripe.paymentIntents.cancel.mockResolvedValue({ id: 'pi_1', status: 'canceled' });
+
+    const result = await provider.cancelPaymentIntent('pi_1');
+
+    expect(stripe.paymentIntents.cancel).toHaveBeenCalledWith('pi_1');
+    expect(result).toEqual({ providerPaymentId: 'pi_1', outcome: 'canceled', status: 'canceled' });
+  });
+
+  it('does not call cancel for an already cancelled or succeeded PaymentIntent', async () => {
+    stripe.paymentIntents.cancel.mockClear();
+    stripe.paymentIntents.retrieve.mockResolvedValue({ id: 'pi_1', status: 'canceled' });
+    expect((await provider.cancelPaymentIntent('pi_1')).outcome).toBe('canceled');
+
+    stripe.paymentIntents.retrieve.mockResolvedValue({ id: 'pi_1', status: 'succeeded' });
+    expect((await provider.cancelPaymentIntent('pi_1')).outcome).toBe('succeeded');
+
+    expect(stripe.paymentIntents.cancel).not.toHaveBeenCalled();
+  });
+
+  it('reports processing and captured PaymentIntents as uncertain', async () => {
+    stripe.paymentIntents.cancel.mockClear();
+    stripe.paymentIntents.retrieve.mockResolvedValue({ id: 'pi_1', status: 'processing' });
+    expect(await provider.cancelPaymentIntent('pi_1')).toMatchObject({
+      outcome: 'uncertain',
+      status: 'processing',
+    });
+
+    stripe.paymentIntents.retrieve.mockResolvedValue({ id: 'pi_1', status: 'requires_capture' });
+    expect(await provider.cancelPaymentIntent('pi_1')).toMatchObject({
+      outcome: 'uncertain',
+      status: 'requires_capture',
+    });
+
+    expect(stripe.paymentIntents.cancel).not.toHaveBeenCalled();
+  });
+
+  it('re-checks the state after a cancellation error', async () => {
+    stripe.paymentIntents.retrieve
+      .mockResolvedValueOnce({ id: 'pi_1', status: 'requires_action' })
+      .mockResolvedValueOnce({ id: 'pi_1', status: 'succeeded' });
+    stripe.paymentIntents.cancel.mockRejectedValue(new Error('race'));
+
+    expect(await provider.cancelPaymentIntent('pi_1')).toMatchObject({ outcome: 'succeeded' });
+  });
+
+  it('reports an unreadable PaymentIntent as uncertain', async () => {
+    stripe.paymentIntents.retrieve.mockRejectedValue(new Error('network'));
+
+    expect(await provider.cancelPaymentIntent('pi_1')).toMatchObject({
+      outcome: 'uncertain',
+      status: 'unknown',
+    });
+  });
+
+  it('uses the caller idempotency key when one is supplied', async () => {
+    stripe.paymentIntents.create.mockResolvedValue({ id: 'pi_key', client_secret: 'secret' });
+    await provider.createPaymentIntent({
+      ...intentInput('10.00', 'USD'),
+      idempotencyKey: 'buildora_payment_intent_recover_payment-1',
+    });
+
+    expect(stripe.paymentIntents.create).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ idempotencyKey: 'buildora_payment_intent_recover_payment-1' }),
+    );
+  });
+
+  it('finds a PaymentIntent by its persisted payment id metadata', async () => {
+    stripe.paymentIntents.search.mockResolvedValue({ data: [{ id: 'pi_found' }] });
+    stripe.paymentIntents.retrieve.mockResolvedValue({ id: 'pi_found', client_secret: 'secret' });
+
+    const found = await provider.findPaymentIntentForPayment('payment-1');
+
+    expect(stripe.paymentIntents.search).toHaveBeenCalledWith({
+      query: "metadata['paymentId']:'payment-1'",
+      limit: 1,
+    });
+    expect(found).toEqual({ provider: 'stripe', providerPaymentId: 'pi_found', clientSecret: 'secret' });
+  });
+
+  it('returns null when no PaymentIntent matches the payment id', async () => {
+    stripe.paymentIntents.search.mockResolvedValue({ data: [] });
+
+    await expect(provider.findPaymentIntentForPayment('payment-x')).resolves.toBeNull();
   });
 
   it('retrieves an existing PaymentIntent', async () => {

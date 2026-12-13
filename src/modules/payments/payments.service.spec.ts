@@ -12,7 +12,13 @@ function makePrisma(): { prisma: any; tx: any } {
   const tx: any = {
     order: { findFirst: vi.fn(), findUnique: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
     payment: { findFirst: vi.fn(), findUnique: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
-    paymentAttempt: { findUnique: vi.fn(), create: vi.fn(), update: vi.fn() },
+    paymentAttempt: {
+      findUnique: vi.fn(),
+      findFirst: vi.fn().mockResolvedValue(null),
+      create: vi.fn(),
+      update: vi.fn(),
+      updateMany: vi.fn(),
+    },
     refund: { findFirst: vi.fn(), findUnique: vi.fn(), create: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
     webhookEvent: { findUnique: vi.fn(), create: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
     inventoryItem: { findUnique: vi.fn(), update: vi.fn() },
@@ -22,8 +28,21 @@ function makePrisma(): { prisma: any; tx: any } {
       updateMany: vi.fn().mockResolvedValue({ count: 0 }),
     },
     $executeRaw: vi.fn().mockResolvedValue(1),
+    $queryRaw: vi.fn().mockResolvedValue([{ id: orderId, status: 'PENDING' }]),
   };
-  const prisma: any = { ...tx, $transaction: vi.fn(async (cb: any) => cb(tx)) };
+  let transactionDepth = 0;
+  const prisma: any = {
+    ...tx,
+    __inTransaction: () => transactionDepth > 0,
+    $transaction: vi.fn(async (cb: any) => {
+      transactionDepth += 1;
+      try {
+        return await cb(tx);
+      } finally {
+        transactionDepth -= 1;
+      }
+    }),
+  };
   return { prisma, tx };
 }
 
@@ -32,6 +51,8 @@ function makeProvider(overrides: Partial<PaymentProvider> = {}): PaymentProvider
     name: 'stripe',
     createPaymentIntent: vi.fn(),
     retrievePaymentIntent: vi.fn(),
+    findPaymentIntentForPayment: vi.fn().mockResolvedValue(null),
+    cancelPaymentIntent: vi.fn(),
     createRefund: vi.fn(),
     retrieveRefund: vi.fn(),
     listRefunds: vi.fn(),
@@ -52,13 +73,32 @@ describe('PaymentsService', () => {
     provider = makeProvider();
   });
 
+  function pendingStripePayment(): any {
+    return {
+      id: paymentId,
+      orderId,
+      provider: 'stripe',
+      status: 'PENDING',
+      amount: 12.34,
+      currency: 'USD',
+      providerPaymentId: null,
+    };
+  }
+
   it('creates a Stripe PaymentIntent with minor units and metadata', async () => {
-    const payment = { id: paymentId, orderId, provider: 'stripe', status: 'PENDING', amount: 12.34, currency: 'USD', providerPaymentId: null };
+    const payment = pendingStripePayment();
     tx.order.findFirst.mockResolvedValue({ id: orderId, status: 'PENDING' });
     tx.payment.findFirst.mockResolvedValue(payment);
+    tx.paymentAttempt.findFirst.mockResolvedValue(null);
     tx.paymentAttempt.create.mockResolvedValue({ id: 'attempt-1' });
+    tx.order.findUnique.mockResolvedValue({ status: 'PENDING' });
+    tx.payment.findUnique.mockResolvedValue(payment);
     tx.payment.update.mockResolvedValue({ ...payment, providerPaymentId: 'pi_123' });
-    (provider.createPaymentIntent as any).mockResolvedValue({ provider: 'stripe', providerPaymentId: 'pi_123', clientSecret: 'secret' });
+    (provider.createPaymentIntent as any).mockImplementation(async () => {
+      // The provider call must never run inside a database transaction.
+      expect(prisma.__inTransaction()).toBe(false);
+      return { provider: 'stripe', providerPaymentId: 'pi_123', clientSecret: 'secret' };
+    });
 
     const service = new PaymentsService(prisma, provider);
     const result: any = await service.capture(userId, orderId, 'key-1');
@@ -68,12 +108,20 @@ describe('PaymentsService', () => {
       paymentId,
       amount: payment.amount,
       currency: 'USD',
+      idempotencyKey: `buildora_payment_intent_${paymentId}`,
     });
     expect(result.clientSecret).toBe('secret');
+    expect(tx.payment.update).toHaveBeenCalledWith({
+      where: { id: paymentId },
+      data: { providerPaymentId: 'pi_123' },
+    });
+    expect(tx.paymentAttempt.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ status: 'SUCCEEDED' }) }),
+    );
   });
 
   it('marks an attempt failed when Stripe provider errors', async () => {
-    const payment = { id: paymentId, orderId, provider: 'stripe', status: 'PENDING', amount: 10, currency: 'USD', providerPaymentId: null };
+    const payment = pendingStripePayment();
     tx.order.findFirst.mockResolvedValue({ id: orderId, status: 'PENDING' });
     tx.payment.findFirst.mockResolvedValue(payment);
     tx.paymentAttempt.create.mockResolvedValue({ id: 'attempt-1' });
@@ -84,6 +132,202 @@ describe('PaymentsService', () => {
     expect(tx.paymentAttempt.update).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({ status: 'FAILED' }),
     }));
+  });
+
+  it('reuses the in-flight attempt instead of creating a second one', async () => {
+    const payment = pendingStripePayment();
+    tx.order.findFirst.mockResolvedValue({ id: orderId, status: 'PENDING' });
+    tx.payment.findFirst.mockResolvedValue(payment);
+    tx.paymentAttempt.findFirst.mockResolvedValue({ id: 'attempt-existing', status: 'PENDING' });
+    tx.order.findUnique.mockResolvedValue({ status: 'PENDING' });
+    tx.payment.findUnique.mockResolvedValue(payment);
+    (provider.createPaymentIntent as any).mockResolvedValue({
+      provider: 'stripe',
+      providerPaymentId: 'pi_same',
+      clientSecret: 'secret',
+    });
+
+    const service = new PaymentsService(prisma, provider);
+    await service.capture(userId, orderId);
+
+    expect(tx.paymentAttempt.create).not.toHaveBeenCalled();
+    expect((provider as any).createPaymentIntent).toHaveBeenCalledTimes(1);
+    expect(tx.paymentAttempt.update).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'attempt-existing' } }),
+    );
+  });
+
+  it('never exposes a payment session when the order is cancelled during initiation', async () => {
+    const payment = pendingStripePayment();
+    tx.order.findFirst.mockResolvedValue({ id: orderId, status: 'PENDING' });
+    tx.payment.findFirst.mockResolvedValue(payment);
+    tx.paymentAttempt.create.mockResolvedValue({ id: 'attempt-1' });
+    // The order is cancelled while the provider call is in flight.
+    tx.order.findUnique.mockResolvedValue({ status: 'CANCELLED' });
+    tx.payment.findUnique.mockResolvedValue(payment);
+    (provider.createPaymentIntent as any).mockResolvedValue({
+      provider: 'stripe',
+      providerPaymentId: 'pi_late',
+      clientSecret: 'secret',
+    });
+    (provider.cancelPaymentIntent as any).mockResolvedValue({
+      providerPaymentId: 'pi_late',
+      outcome: 'canceled',
+      status: 'canceled',
+    });
+
+    const service = new PaymentsService(prisma, provider);
+    await expect(service.capture(userId, orderId)).rejects.toMatchObject({
+      response: { code: 'ORDER_STATE_CHANGED' },
+    });
+
+    expect((provider as any).cancelPaymentIntent).toHaveBeenCalledWith('pi_late');
+    expect(tx.paymentAttempt.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ status: 'FAILED' }) }),
+    );
+  });
+
+  it('returns a settled payment without cancelling its intent', async () => {
+    const payment = pendingStripePayment();
+    tx.order.findFirst.mockResolvedValue({ id: orderId, status: 'PENDING' });
+    tx.payment.findFirst.mockResolvedValue(payment);
+    tx.paymentAttempt.create.mockResolvedValue({ id: 'attempt-1' });
+    // The webhook confirmed payment and order while the provider call ran.
+    tx.order.findUnique.mockResolvedValue({ status: 'CONFIRMED' });
+    tx.payment.findUnique.mockResolvedValue({ ...payment, status: 'PAID' });
+    (provider.createPaymentIntent as any).mockResolvedValue({
+      provider: 'stripe',
+      providerPaymentId: 'pi_123',
+      clientSecret: 'secret',
+    });
+
+    const service = new PaymentsService(prisma, provider);
+    const result: any = await service.capture(userId, orderId);
+
+    expect(result.status).toBe('PAID');
+    expect((provider as any).cancelPaymentIntent).not.toHaveBeenCalled();
+  });
+
+  it('replays the creation key only while it is still valid', async () => {
+    const payment = pendingStripePayment();
+    tx.order.findFirst.mockResolvedValue({ id: orderId, status: 'PENDING' });
+    tx.payment.findFirst.mockResolvedValue(payment);
+    tx.paymentAttempt.findFirst.mockResolvedValue({
+      id: 'attempt-1',
+      status: 'PENDING',
+      createdAt: new Date(),
+    });
+    tx.order.findUnique.mockResolvedValue({ status: 'PENDING' });
+    tx.payment.findUnique.mockResolvedValue(payment);
+    (provider.createPaymentIntent as any).mockResolvedValue({
+      provider: 'stripe',
+      providerPaymentId: 'pi_123',
+      clientSecret: 'secret',
+    });
+
+    const service = new PaymentsService(prisma, provider);
+    await service.capture(userId, orderId);
+
+    expect((provider as any).createPaymentIntent).toHaveBeenCalledWith(
+      expect.objectContaining({ idempotencyKey: `buildora_payment_intent_${paymentId}` }),
+    );
+    expect((provider as any).findPaymentIntentForPayment).not.toHaveBeenCalled();
+  });
+
+  it('finds the old intent on the provider side instead of replaying an expired key', async () => {
+    const payment = pendingStripePayment();
+    const old = new Date(Date.now() - 48 * 60 * 60 * 1000);
+    tx.order.findFirst.mockResolvedValue({ id: orderId, status: 'PENDING' });
+    tx.payment.findFirst.mockResolvedValue(payment);
+    tx.paymentAttempt.findFirst.mockResolvedValue({
+      id: 'attempt-old',
+      status: 'PENDING',
+      createdAt: old,
+    });
+    tx.order.findUnique.mockResolvedValue({ status: 'PENDING' });
+    tx.payment.findUnique.mockResolvedValue(payment);
+    (provider.findPaymentIntentForPayment as any).mockResolvedValue({
+      provider: 'stripe',
+      providerPaymentId: 'pi_old',
+      clientSecret: 'secret-old',
+    });
+
+    const service = new PaymentsService(prisma, provider);
+    const result: any = await service.capture(userId, orderId);
+
+    expect((provider as any).findPaymentIntentForPayment).toHaveBeenCalledWith(paymentId);
+    expect((provider as any).createPaymentIntent).not.toHaveBeenCalled();
+    expect(result.clientSecret).toBe('secret-old');
+  });
+
+  it('uses a new stable key when an expired key has no intent behind it', async () => {
+    const payment = pendingStripePayment();
+    const old = new Date(Date.now() - 48 * 60 * 60 * 1000);
+    tx.order.findFirst.mockResolvedValue({ id: orderId, status: 'PENDING' });
+    tx.payment.findFirst.mockResolvedValue(payment);
+    tx.paymentAttempt.findFirst.mockResolvedValue({
+      id: 'attempt-old',
+      status: 'PENDING',
+      createdAt: old,
+    });
+    tx.order.findUnique.mockResolvedValue({ status: 'PENDING' });
+    tx.payment.findUnique.mockResolvedValue(payment);
+    (provider.findPaymentIntentForPayment as any).mockResolvedValue(null);
+    (provider.createPaymentIntent as any).mockResolvedValue({
+      provider: 'stripe',
+      providerPaymentId: 'pi_new',
+      clientSecret: 'secret-new',
+    });
+
+    const service = new PaymentsService(prisma, provider);
+    await service.capture(userId, orderId);
+
+    expect((provider as any).createPaymentIntent).toHaveBeenCalledWith(
+      expect.objectContaining({ idempotencyKey: `buildora_payment_intent_recover_${paymentId}` }),
+    );
+  });
+
+  it('keeps an unknown refund outcome PENDING so it cannot be refunded twice', async () => {
+    const payment = { id: paymentId, orderId, provider: 'stripe', status: 'PAID', amount: 10, currency: 'USD', providerPaymentId: 'pi_123' };
+    const order = { id: orderId, userId, items: [], vendorOrders: [], payments: [payment] };
+    prisma.order.findUnique.mockResolvedValue(order);
+    prisma.refund.findFirst.mockResolvedValue(null);
+    prisma.refund.create.mockResolvedValue({ id: 'refund-1', status: 'PENDING' });
+    (provider.createRefund as any).mockRejectedValue(new Error('network timeout'));
+
+    const service = new PaymentsService(prisma, provider);
+    await expect(service.refund(userId, orderId)).rejects.toMatchObject({
+      response: { code: 'PAYMENT_CANCELLATION_UNCONFIRMED' },
+    });
+
+    expect(prisma.refund.update).not.toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ status: 'FAILED' }) }),
+    );
+    expect(tx.couponRedemption.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('recovers a crashed initiation with the same idempotent intent', async () => {
+    const payment = pendingStripePayment();
+    prisma.payment.findUnique.mockResolvedValue(payment);
+    prisma.paymentAttempt.findFirst.mockResolvedValue({ id: 'attempt-crashed', status: 'PENDING' });
+    (provider.createPaymentIntent as any).mockResolvedValue({
+      provider: 'stripe',
+      providerPaymentId: 'pi_recovered',
+      clientSecret: 'secret',
+    });
+
+    const service = new PaymentsService(prisma, provider);
+    const providerPaymentId = await service.resolvePendingPaymentIntent(paymentId);
+
+    expect(providerPaymentId).toBe('pi_recovered');
+    expect(tx.payment.updateMany).toHaveBeenCalledWith({
+      where: { id: paymentId, providerPaymentId: null },
+      data: { providerPaymentId: 'pi_recovered' },
+    });
+    expect(tx.paymentAttempt.updateMany).toHaveBeenCalledWith({
+      where: { id: 'attempt-crashed', status: 'PENDING' },
+      data: { status: 'SUCCEEDED', providerPaymentId: 'pi_recovered' },
+    });
   });
 
   it('rejects invalid Stripe webhook signatures', async () => {
@@ -102,7 +346,8 @@ describe('PaymentsService', () => {
     prisma.webhookEvent.update.mockResolvedValue({});
     tx.payment.findUnique.mockResolvedValue(payment);
     tx.payment.update.mockResolvedValue({ ...payment, status: 'PAID' });
-    tx.order.updateMany.mockResolvedValue({});
+    tx.order.findUnique.mockResolvedValue({ status: 'PENDING' });
+    tx.order.updateMany.mockResolvedValue({ count: 1 });
     tx.vendorOrder.updateMany.mockResolvedValue({});
     (provider.verifyWebhookEvent as any).mockReturnValue({
       id: 'evt_1',
@@ -155,6 +400,7 @@ describe('PaymentsService', () => {
     prisma.webhookEvent.create.mockResolvedValue({});
     prisma.webhookEvent.update.mockResolvedValue({});
     tx.payment.findUnique.mockResolvedValue(payment);
+    tx.order.findUnique.mockResolvedValue({ status: 'CONFIRMED' });
     (provider.verifyWebhookEvent as any).mockReturnValue({
       id: 'evt_4',
       type: 'payment_intent.succeeded',
@@ -296,16 +542,23 @@ describe('PaymentsService', () => {
     const payment = { id: paymentId, orderId, provider: 'mock', status: 'PENDING', amount: 10, currency: 'USD', providerPaymentId: null };
     tx.order.findFirst.mockResolvedValue({ id: orderId, status: 'PENDING' });
     tx.payment.findFirst.mockResolvedValue(payment);
+    tx.paymentAttempt.findFirst.mockResolvedValue(null);
     tx.paymentAttempt.create.mockResolvedValue({ id: 'attempt-1' });
-    tx.payment.update.mockResolvedValue({ ...payment, status: 'PAID', providerPaymentId: `mock_${orderId}` });
-    tx.order.update.mockResolvedValue({});
-    tx.vendorOrder.updateMany.mockResolvedValue({});
+    tx.order.findUnique.mockResolvedValue({ status: 'PENDING' });
+    tx.payment.updateMany.mockResolvedValue({ count: 1 });
+    tx.payment.findUnique.mockResolvedValue({ ...payment, status: 'PAID' });
+    tx.order.updateMany.mockResolvedValue({ count: 1 });
+    tx.vendorOrder.updateMany.mockResolvedValue({ count: 1 });
 
     const service = new PaymentsService(prisma, mockProvider);
     const result: any = await service.capture(userId, orderId);
 
     expect(result.status).toBe('PAID');
     expect((mockProvider as any).createPaymentIntent).not.toHaveBeenCalled();
+    expect(tx.payment.updateMany).toHaveBeenCalledWith({
+      where: { id: paymentId, status: 'PENDING' },
+      data: { status: 'PAID', providerPaymentId: `mock_${orderId}` },
+    });
   });
 
   it('handles concurrent duplicate Stripe webhook delivery via unique collision', async () => {
@@ -369,7 +622,7 @@ describe('PaymentsService', () => {
     expect(tx.payment.update).toHaveBeenCalledWith(expect.objectContaining({ data: { status: 'PAID', providerPaymentId: 'pi_123' } }));
   });
 
-  it('does not confirm an ineligible parent order on success', async () => {
+  it('refunds a late success on a cancelled order instead of confirming it', async () => {
     const payment = { id: paymentId, orderId, provider: 'stripe', status: 'PENDING', amount: 10, currency: 'USD', providerPaymentId: 'pi_123' };
     prisma.webhookEvent.findUnique.mockResolvedValue(null);
     prisma.webhookEvent.create.mockResolvedValue({});
@@ -377,6 +630,10 @@ describe('PaymentsService', () => {
     tx.payment.findUnique.mockResolvedValue(payment);
     tx.payment.update.mockResolvedValue({ ...payment, status: 'PAID' });
     tx.order.findUnique.mockResolvedValue({ status: 'CANCELLED' });
+    tx.refund.findFirst.mockResolvedValue(null);
+    tx.refund.create.mockResolvedValue({ id: 'refund-1', status: 'PENDING' });
+    tx.refund.updateMany.mockResolvedValue({ count: 1 });
+    (provider.createRefund as any).mockResolvedValue({ providerRefundId: 're_1', status: 'succeeded' });
     (provider.verifyWebhookEvent as any).mockReturnValue({
       id: 'evt_ineligible',
       type: 'payment_intent.succeeded',
@@ -387,7 +644,102 @@ describe('PaymentsService', () => {
     await service.handleStripeWebhook(Buffer.from('{}'), 'sig');
 
     expect(tx.payment.update).toHaveBeenCalledWith(expect.objectContaining({ data: { status: 'PAID', providerPaymentId: 'pi_123' } }));
-    expect(tx.order.updateMany).not.toHaveBeenCalled();
+    expect(tx.order.updateMany).not.toHaveBeenCalledWith({
+      where: { id: orderId, status: 'PENDING' },
+      data: { status: 'CONFIRMED' },
+    });
+    expect((provider as any).createRefund).toHaveBeenCalledWith(
+      expect.objectContaining({
+        orderId,
+        providerPaymentId: 'pi_123',
+        idempotencyKey: `buildora_refund_${orderId}`,
+      }),
+    );
+    expect(tx.refund.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ status: 'SUCCEEDED' }) }),
+    );
+    expect(tx.payment.update).toHaveBeenCalledWith({ where: { id: paymentId }, data: { status: 'REFUNDED' } });
+  });
+
+  it('reuses the existing full refund on a duplicate late success', async () => {
+    const payment = { id: paymentId, orderId, provider: 'stripe', status: 'PAID', amount: 10, currency: 'USD', providerPaymentId: 'pi_123' };
+    prisma.webhookEvent.findUnique.mockResolvedValue(null);
+    prisma.webhookEvent.create.mockResolvedValue({});
+    prisma.webhookEvent.update.mockResolvedValue({});
+    tx.payment.findUnique.mockResolvedValue(payment);
+    tx.order.findUnique.mockResolvedValue({ status: 'CANCELLED' });
+    tx.refund.findFirst.mockResolvedValue({ id: 'refund-1', status: 'SUCCEEDED' });
+    (provider.verifyWebhookEvent as any).mockReturnValue({
+      id: 'evt_dup_late',
+      type: 'payment_intent.succeeded',
+      data: { object: { id: 'pi_123', amount: 1000, currency: 'usd', metadata: { orderId, paymentId } } },
+    });
+
+    const service = new PaymentsService(prisma, provider);
+    await service.handleStripeWebhook(Buffer.from('{}'), 'sig');
+
+    expect((provider as any).createRefund).not.toHaveBeenCalled();
+    expect(tx.refund.create).not.toHaveBeenCalled();
+    expect(tx.refund.updateMany).not.toHaveBeenCalled();
+    expect(tx.payment.update).not.toHaveBeenCalled();
+  });
+
+  it('keeps the late-success event retryable when the refund cannot be confirmed', async () => {
+    const payment = { id: paymentId, orderId, provider: 'stripe', status: 'PENDING', amount: 10, currency: 'USD', providerPaymentId: 'pi_123' };
+    prisma.webhookEvent.findUnique.mockResolvedValue(null);
+    prisma.webhookEvent.create.mockResolvedValue({});
+    prisma.webhookEvent.update.mockResolvedValue({});
+    tx.payment.findUnique.mockResolvedValue(payment);
+    tx.payment.update.mockResolvedValue({ ...payment, status: 'PAID' });
+    tx.order.findUnique.mockResolvedValue({ status: 'CANCELLED' });
+    tx.refund.findFirst.mockResolvedValue(null);
+    tx.refund.create.mockResolvedValue({ id: 'refund-1', status: 'PENDING' });
+    (provider.createRefund as any).mockRejectedValue(new Error('stripe timeout'));
+    (provider.verifyWebhookEvent as any).mockReturnValue({
+      id: 'evt_late_unknown',
+      type: 'payment_intent.succeeded',
+      data: { object: { id: 'pi_123', amount: 1000, currency: 'usd', metadata: { orderId, paymentId } } },
+    });
+
+    const service = new PaymentsService(prisma, provider);
+    await expect(service.handleStripeWebhook(Buffer.from('{}'), 'sig')).rejects.toThrow();
+
+    expect(prisma.webhookEvent.update).toHaveBeenCalledWith({
+      where: { eventId: 'evt_late_unknown' },
+      data: { status: 'FAILED' },
+    });
+    expect(tx.refund.updateMany).not.toHaveBeenCalled();
+    expect(tx.couponRedemption.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('records a provider-rejected late refund as FAILED without releasing coupon usage', async () => {
+    const payment = { id: paymentId, orderId, provider: 'stripe', status: 'PENDING', amount: 10, currency: 'USD', providerPaymentId: 'pi_123' };
+    prisma.webhookEvent.findUnique.mockResolvedValue(null);
+    prisma.webhookEvent.create.mockResolvedValue({});
+    prisma.webhookEvent.update.mockResolvedValue({});
+    tx.payment.findUnique.mockResolvedValue(payment);
+    tx.payment.update.mockResolvedValue({ ...payment, status: 'PAID' });
+    tx.order.findUnique.mockResolvedValue({ status: 'CANCELLED' });
+    tx.refund.findFirst.mockResolvedValue(null);
+    tx.refund.create.mockResolvedValue({ id: 'refund-1', status: 'PENDING' });
+    (provider.createRefund as any).mockResolvedValue({ providerRefundId: 're_1', status: 'pending' });
+    (provider.verifyWebhookEvent as any).mockReturnValue({
+      id: 'evt_late_pending',
+      type: 'payment_intent.succeeded',
+      data: { object: { id: 'pi_123', amount: 1000, currency: 'usd', metadata: { orderId, paymentId } } },
+    });
+
+    const service = new PaymentsService(prisma, provider);
+    await expect(service.handleStripeWebhook(Buffer.from('{}'), 'sig')).rejects.toThrow();
+
+    expect(tx.refund.update).toHaveBeenCalledWith({
+      where: { id: 'refund-1' },
+      data: { status: 'FAILED', providerRefundId: 're_1' },
+    });
+    expect(tx.refund.updateMany).not.toHaveBeenCalled();
+    expect(tx.payment.update).not.toHaveBeenCalledWith(
+      expect.objectContaining({ data: { status: 'REFUNDED' } }),
+    );
   });
 
   it('rejects mismatched Stripe amounts', async () => {
@@ -896,15 +1248,44 @@ describe('PaymentsService', () => {
     });
 
     it('does not confirm a cancelled order after a late success', async () => {
-      tx.payment.findFirst.mockResolvedValue({ id: paymentId, orderId, status: 'PENDING' });
+      const payment = { id: paymentId, orderId, status: 'PENDING', provider: 'mock', amount: 10, currency: 'USD' };
+      tx.payment.findFirst.mockResolvedValue(payment);
       tx.payment.update.mockResolvedValue({});
       tx.order.updateMany.mockResolvedValue({ count: 0 });
+      tx.order.findUnique.mockResolvedValue({ status: 'CANCELLED' });
+      tx.refund.findFirst.mockResolvedValue(null);
+      tx.refund.create.mockResolvedValue({ id: 'refund-1', status: 'PENDING' });
+      tx.refund.updateMany.mockResolvedValue({ count: 1 });
+      tx.payment.findUnique.mockResolvedValue(payment);
 
       const service = new PaymentsService(prisma, provider);
       await (service as any).applyPaymentSuccess(orderId, 'mock_1');
 
       expect(tx.order.updateMany).toHaveBeenCalledWith({ where: { id: orderId, status: 'PENDING' }, data: { status: 'CONFIRMED' } });
-      expect(tx.vendorOrder.updateMany).not.toHaveBeenCalled();
+      expect(tx.vendorOrder.updateMany).not.toHaveBeenCalledWith({
+        where: { orderId, status: 'PENDING' },
+        data: { status: 'CONFIRMED' },
+      });
+      expect(tx.refund.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ status: 'SUCCEEDED' }) }),
+      );
+      expect(tx.payment.update).toHaveBeenCalledWith({ where: { id: paymentId }, data: { status: 'REFUNDED' } });
+    });
+
+    it('reuses the single refund on a duplicate late generic success', async () => {
+      const payment = { id: paymentId, orderId, status: 'PAID', provider: 'mock', amount: 10, currency: 'USD' };
+      tx.payment.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce(payment);
+      tx.order.updateMany.mockResolvedValue({ count: 0 });
+      tx.order.findUnique.mockResolvedValue({ status: 'CANCELLED' });
+      tx.refund.findFirst.mockResolvedValue({ id: 'refund-1', status: 'SUCCEEDED' });
+      tx.payment.findUnique.mockResolvedValue(payment);
+
+      const service = new PaymentsService(prisma, provider);
+      await (service as any).applyPaymentSuccess(orderId, 'mock_1');
+
+      expect(tx.refund.create).not.toHaveBeenCalled();
+      expect(tx.refund.updateMany).not.toHaveBeenCalled();
+      expect(tx.payment.update).not.toHaveBeenCalled();
     });
 
     it('ignores a duplicate success when no PENDING payment exists', async () => {
@@ -919,12 +1300,17 @@ describe('PaymentsService', () => {
     });
 
     it('does not move an already PAID or REFUNDED payment again', async () => {
-      tx.payment.findFirst.mockResolvedValue(null);
+      tx.payment.findFirst
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ id: paymentId, orderId, status: 'PAID', provider: 'mock' });
+      tx.order.updateMany.mockResolvedValue({ count: 0 });
+      tx.order.findUnique.mockResolvedValue({ status: 'CONFIRMED' });
 
       const service = new PaymentsService(prisma, provider);
       await (service as any).applyPaymentSuccess(orderId, 'mock_1');
 
       expect(tx.payment.update).not.toHaveBeenCalled();
+      expect(tx.refund.create).not.toHaveBeenCalled();
     });
   });
 });

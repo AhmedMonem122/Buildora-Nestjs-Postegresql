@@ -1,5 +1,6 @@
 import type Stripe from 'stripe';
 import type {
+  CancelPaymentIntentResult,
   CreatePaymentIntentInput,
   CreateRefundInput,
   CreatedPaymentIntent,
@@ -28,7 +29,7 @@ export class StripePaymentProvider implements PaymentProvider {
         },
         automatic_payment_methods: { enabled: true },
       },
-      { idempotencyKey: `buildora_payment_intent_${input.paymentId}` },
+      { idempotencyKey: input.idempotencyKey ?? `buildora_payment_intent_${input.paymentId}` },
     );
 
     return {
@@ -45,6 +46,86 @@ export class StripePaymentProvider implements PaymentProvider {
       providerPaymentId: paymentIntent.id,
       clientSecret: paymentIntent.client_secret,
     };
+  }
+
+  /**
+   * Finds the intent that belongs to a persisted payment id through Stripe
+   * Search on the metadata written at creation. This runs only after the
+   * creation idempotency key can no longer be replayed (24 hours), where a
+   * replay would create a second PaymentIntent.
+   */
+  async findPaymentIntentForPayment(paymentId: string): Promise<CreatedPaymentIntent | null> {
+    const result = await this.stripe.paymentIntents.search({
+      query: `metadata['paymentId']:'${paymentId.replace(/'/g, '')}'`,
+      limit: 1,
+    });
+    const found = result.data?.[0];
+    if (!found) return null;
+
+    // Retrieve the object so the client secret is present and current.
+    return this.retrievePaymentIntent(found.id);
+  }
+
+  /**
+   * Cancels a PaymentIntent and reports the provider-confirmed state.
+   *
+   * Stripe can only cancel an intent that is not processing and not captured.
+   * `requires_capture` already holds an authorization, and `processing` may
+   * still succeed, so both are reported as `uncertain`. Any provider error is
+   * re-checked once; if the state still cannot be read, the outcome stays
+   * `uncertain` and the caller must not treat the payment as stopped.
+   */
+  async cancelPaymentIntent(providerPaymentId: string): Promise<CancelPaymentIntentResult> {
+    const classify = (status: string): CancelPaymentIntentResult => {
+      if (status === 'canceled') {
+        return { providerPaymentId, outcome: 'canceled', status };
+      }
+      if (status === 'succeeded') {
+        return { providerPaymentId, outcome: 'succeeded', status };
+      }
+      return { providerPaymentId, outcome: 'uncertain', status };
+    };
+
+    let current: Stripe.PaymentIntent;
+    try {
+      current = await this.stripe.paymentIntents.retrieve(providerPaymentId);
+    } catch {
+      return {
+        providerPaymentId,
+        outcome: 'uncertain',
+        status: 'unknown',
+        reason: 'PaymentIntent state could not be retrieved.',
+      };
+    }
+
+    if (current.status === 'canceled' || current.status === 'succeeded') {
+      return classify(current.status);
+    }
+    if (current.status === 'processing' || current.status === 'requires_capture') {
+      return {
+        providerPaymentId,
+        outcome: 'uncertain',
+        status: current.status,
+        reason: 'PaymentIntent can no longer be cancelled by the provider.',
+      };
+    }
+
+    try {
+      const canceled = await this.stripe.paymentIntents.cancel(providerPaymentId);
+      return classify(canceled.status);
+    } catch {
+      try {
+        const latest = await this.stripe.paymentIntents.retrieve(providerPaymentId);
+        return classify(latest.status);
+      } catch {
+        return {
+          providerPaymentId,
+          outcome: 'uncertain',
+          status: 'unknown',
+          reason: 'PaymentIntent cancellation result could not be confirmed.',
+        };
+      }
+    }
   }
 
   async createRefund(input: CreateRefundInput): Promise<CreatedRefund> {

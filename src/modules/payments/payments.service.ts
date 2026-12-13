@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
   ServiceUnavailableException,
@@ -7,9 +8,14 @@ import {
   Inject,
 } from '@nestjs/common';
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import type { Payment, PaymentAttempt, Prisma } from '../../generated/prisma/client.js';
 import { PrismaService } from '../../infrastructure/database/prisma.service.js';
-import type { PaymentProvider } from '../../infrastructure/payments/payment-provider.js';
+import type {
+  CreatedPaymentIntent,
+  PaymentProvider,
+} from '../../infrastructure/payments/payment-provider.js';
 import { PAYMENT_PROVIDER } from '../../infrastructure/payments/payment-provider.js';
+import { ERROR_CODES } from '../../common/constants/error-codes.js';
 import type Stripe from 'stripe';
 import { stripeAmount } from '../../infrastructure/payments/stripe-currency.js';
 import { releaseCouponRedemption } from '../coupons/coupon-redemption-release.js';
@@ -22,6 +28,13 @@ function providerAmountMatches(amount: number, expectedMinor: bigint): boolean {
   return Number.isSafeInteger(amount) && amount >= 0 && BigInt(amount) === expectedMinor;
 }
 
+/**
+ * Stripe keeps an idempotency key for 24 hours. A replay after that window
+ * creates a new PaymentIntent, so the key is only replayed below this limit.
+ * The margin keeps the boundary away from the provider limit.
+ */
+const PAYMENT_INTENT_KEY_TTL_MS = 23 * 60 * 60 * 1000;
+
 @Injectable()
 export class PaymentsService {
   constructor(
@@ -29,94 +42,339 @@ export class PaymentsService {
     @Inject(PAYMENT_PROVIDER) private readonly provider: PaymentProvider,
   ) {}
 
+  /**
+   * Starts a payment in three durable steps, so no database transaction or row
+   * lock is held while a provider request is in flight:
+   *
+   * 1. A short transaction locks the order row and claims the single in-flight
+   *    payment attempt. The attempt row is the durable marker that a provider
+   *    call may be unresolved.
+   * 2. The provider call runs with no transaction open. Stripe uses the stable
+   *    key `buildora_payment_intent_<paymentId>`, so a retry or a crash replay
+   *    returns the same PaymentIntent and never creates a second one.
+   * 3. A second short transaction locks the order row again, re-reads the real
+   *    state, and only then stores the provider id and returns the client
+   *    secret. If the order stopped being payable, no payment session is
+   *    issued and the intent is cancelled.
+   */
   async capture(userId: string, orderId: string, idempotencyKey?: string): Promise<unknown> {
-    return this.prisma.$transaction(async (tx) => {
-      if (idempotencyKey) {
-        const existingAttempt = await tx.paymentAttempt.findUnique({
-          where: { idempotencyKey },
+    const claim = await this.claimPaymentInitiation(userId, orderId, idempotencyKey);
+    if (claim.alreadyPaid) return claim.payment;
+
+    const payment = claim.payment;
+    if (payment.provider !== 'stripe') {
+      return this.captureMockPayment(payment, claim.attemptId);
+    }
+
+    let intent: CreatedPaymentIntent;
+    try {
+      intent = await this.ensurePaymentIntent(payment, claim.attempt);
+    } catch (error) {
+      await this.failAttempt(claim.attemptId, error);
+      throw error;
+    }
+
+    return this.finalizePaymentInitiation(payment, claim.attemptId, intent);
+  }
+
+  /**
+   * Resumes the PaymentIntent of a payment whose local id was never stored, for
+   * example after a crash between the provider call and the database write.
+   * The call is idempotent per payment, so it can never create a second intent.
+   */
+  async resolvePendingPaymentIntent(paymentId: string): Promise<string> {
+    const payment = await this.prisma.payment.findUnique({ where: { id: paymentId } });
+    if (!payment) throw new NotFoundException('Payment not found.');
+    if (payment.provider !== 'stripe') {
+      throw new BadRequestException('Only Stripe payments have a PaymentIntent.');
+    }
+
+    const pendingAttempt = await this.prisma.paymentAttempt.findFirst({
+      where: { paymentId, status: 'PENDING' },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    const intent = await this.ensurePaymentIntent(payment, pendingAttempt);
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.payment.updateMany({
+        where: { id: paymentId, providerPaymentId: null },
+        data: { providerPaymentId: intent.providerPaymentId },
+      });
+      if (pendingAttempt) {
+        await tx.paymentAttempt.updateMany({
+          where: { id: pendingAttempt.id, status: 'PENDING' },
+          data: { status: 'SUCCEEDED', providerPaymentId: intent.providerPaymentId },
         });
-        if (existingAttempt) {
-          const payment = await tx.payment.findUnique({
-            where: { id: existingAttempt.paymentId },
-          });
-          if (payment) {
-            if (payment.provider === 'stripe' && payment.providerPaymentId) {
-              const intent = await this.provider.retrievePaymentIntent(payment.providerPaymentId);
-              return { payment, clientSecret: intent.clientSecret };
-            }
-            return payment;
+      }
+    });
+
+    return intent.providerPaymentId;
+  }
+
+  /** Short, durable claim of the single in-flight payment attempt. */
+  private async claimPaymentInitiation(
+    userId: string,
+    orderId: string,
+    idempotencyKey?: string,
+  ): Promise<{
+    payment: Payment;
+    attemptId: string;
+    attempt: PaymentAttempt | null;
+    alreadyPaid: boolean;
+  }> {
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM orders WHERE id = ${orderId}::uuid FOR UPDATE`;
+
+      const order = await tx.order.findFirst({ where: { id: orderId, userId } });
+      if (!order) throw new NotFoundException('Order not found.');
+
+      if (idempotencyKey) {
+        const replayed = await tx.paymentAttempt.findUnique({ where: { idempotencyKey } });
+        if (replayed) {
+          if (replayed.orderId !== orderId) {
+            throw new BadRequestException('The idempotency key belongs to another order.');
+          }
+          const replayedPayment = await tx.payment.findUnique({ where: { id: replayed.paymentId } });
+          if (!replayedPayment) throw new NotFoundException('Pending payment not found.');
+          if (replayedPayment.status === 'PAID' || replayedPayment.status === 'REFUNDED') {
+            return {
+              payment: replayedPayment,
+              attemptId: replayed.id,
+              attempt: replayed,
+              alreadyPaid: true,
+            };
           }
         }
       }
 
-      const order = await tx.order.findFirst({ where: { id: orderId, userId } });
-      if (!order) throw new NotFoundException('Order not found.');
       if (order.status !== 'PENDING') {
+        const paid = await tx.payment.findFirst({ where: { orderId, status: 'PAID' } });
+        if (paid) return { payment: paid, attemptId: '', attempt: null, alreadyPaid: true };
         throw new BadRequestException('Order is not payable.');
       }
+
       const payment = await tx.payment.findFirst({ where: { orderId, status: 'PENDING' } });
       if (!payment) {
-        const alreadyPaid = await tx.payment.findFirst({ where: { orderId, status: 'PAID' } });
-        if (alreadyPaid) return alreadyPaid;
+        const paid = await tx.payment.findFirst({ where: { orderId, status: 'PAID' } });
+        if (paid) return { payment: paid, attemptId: '', attempt: null, alreadyPaid: true };
         throw new NotFoundException('Pending payment not found.');
       }
 
-      const attempt = await tx.paymentAttempt.create({
+      // Reuse the in-flight attempt so a retry cannot create a second intent.
+      const inFlight = await tx.paymentAttempt.findFirst({
+        where: { paymentId: payment.id, status: 'PENDING' },
+        orderBy: { createdAt: 'desc' },
+      });
+      if (inFlight) {
+        return { payment, attemptId: inFlight.id, attempt: inFlight, alreadyPaid: false };
+      }
+
+      try {
+        const attempt = await tx.paymentAttempt.create({
+          data: {
+            paymentId: payment.id,
+            orderId,
+            provider: payment.provider,
+            status: 'PENDING',
+            amount: payment.amount,
+            currency: payment.currency,
+            idempotencyKey: idempotencyKey ?? null,
+          },
+        });
+        return { payment, attemptId: attempt.id, attempt, alreadyPaid: false };
+      } catch (error) {
+        if (error && (error as { code?: string }).code === 'P2002') {
+          const existing = idempotencyKey
+            ? await tx.paymentAttempt.findUnique({ where: { idempotencyKey } })
+            : await tx.paymentAttempt.findFirst({
+                where: { paymentId: payment.id, status: 'PENDING' },
+                orderBy: { createdAt: 'desc' },
+              });
+          if (!existing) throw error;
+          return { payment, attemptId: existing.id, attempt: existing, alreadyPaid: false };
+        }
+        throw error;
+      }
+    });
+  }
+
+  /**
+   * Provider call with no transaction open. Idempotent per payment while the
+   * creation key is still valid. After the key expires the intent is found on
+   * the provider side instead of replaying the key, because a replay would
+   * create a second PaymentIntent.
+   */
+  private async ensurePaymentIntent(
+    payment: Payment,
+    attempt: PaymentAttempt | null,
+  ): Promise<CreatedPaymentIntent> {
+    if (payment.providerPaymentId) {
+      return this.provider.retrievePaymentIntent(payment.providerPaymentId);
+    }
+
+    const attemptCreatedAt =
+      attempt?.createdAt instanceof Date ? attempt.createdAt.getTime() : Date.now();
+    const keyExpired = Date.now() - attemptCreatedAt >= PAYMENT_INTENT_KEY_TTL_MS;
+
+    if (!keyExpired) {
+      return this.provider.createPaymentIntent({
+        orderId: payment.orderId,
+        paymentId: payment.id,
+        amount: payment.amount,
+        currency: payment.currency,
+        idempotencyKey: `buildora_payment_intent_${payment.id}`,
+      });
+    }
+
+    const recovered = await this.provider.findPaymentIntentForPayment(payment.id);
+    if (recovered) return recovered;
+
+    // No intent exists for this payment, so the expired key is replaced by a
+    // fresh stable key. The old intent was never exposed: the client secret is
+    // only returned after the provider id is persisted.
+    return this.provider.createPaymentIntent({
+      orderId: payment.orderId,
+      paymentId: payment.id,
+      amount: payment.amount,
+      currency: payment.currency,
+      idempotencyKey: `buildora_payment_intent_recover_${payment.id}`,
+    });
+  }
+
+  /** Second short transaction: commit the intent only if the order is payable. */
+  private async finalizePaymentInitiation(
+    payment: Payment,
+    attemptId: string,
+    intent: CreatedPaymentIntent,
+  ): Promise<unknown> {
+    const outcome = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM orders WHERE id = ${payment.orderId}::uuid FOR UPDATE`;
+
+      const order = await tx.order.findUnique({
+        where: { id: payment.orderId },
+        select: { status: true },
+      });
+      const current = await tx.payment.findUnique({ where: { id: payment.id } });
+      if (!current) throw new NotFoundException('Payment not found.');
+
+      // Keep the provider id even when the order is no longer payable: it is
+      // the only handle used to cancel or refund this intent later.
+      if (!current.providerPaymentId) {
+        await tx.payment.update({
+          where: { id: payment.id },
+          data: { providerPaymentId: intent.providerPaymentId },
+        });
+      }
+
+      // The payment already succeeded (for example the webhook arrived first).
+      // Money was taken, so the intent must not be cancelled and the caller gets
+      // the settled payment instead of a new session.
+      const settled =
+        current.status === 'PAID' ||
+        current.status === 'REFUNDED' ||
+        order?.status === 'CONFIRMED' ||
+        order?.status === 'COMPLETED';
+      const payable = !settled && order?.status === 'PENDING' && current.status === 'PENDING';
+      await tx.paymentAttempt.update({
+        where: { id: attemptId },
         data: {
-          paymentId: payment.id,
-          orderId,
-          provider: payment.provider,
-          status: 'PENDING',
-          amount: payment.amount,
-          currency: payment.currency,
-          idempotencyKey: idempotencyKey ?? null,
+          status: payable || settled ? 'SUCCEEDED' : 'FAILED',
+          providerPaymentId: intent.providerPaymentId,
+          errorCode: payable || settled ? null : 'ORDER_NOT_PAYABLE',
+          errorMessage:
+            payable || settled ? null : 'The order stopped being payable during payment initiation.',
         },
       });
 
-      try {
-        if (payment.provider === 'stripe') {
-          const intent = payment.providerPaymentId
-            ? await this.provider.retrievePaymentIntent(payment.providerPaymentId)
-            : await this.provider.createPaymentIntent({
-                orderId,
-                paymentId: payment.id,
-                amount: payment.amount,
-                currency: payment.currency,
-              });
+      return { payable, settled, current };
+    });
 
-          const updated = await tx.payment.update({
-            where: { id: payment.id },
-            data: { providerPaymentId: intent.providerPaymentId },
-          });
-          await tx.paymentAttempt.update({
-            where: { id: attempt.id },
-            data: { status: 'SUCCEEDED', providerPaymentId: intent.providerPaymentId },
-          });
-          return { payment: updated, clientSecret: intent.clientSecret };
-        }
+    if (outcome.settled) {
+      return outcome.current;
+    }
 
-        const updated = await tx.payment.update({
-          where: { id: payment.id },
-          data: { status: 'PAID', providerPaymentId: `mock_${orderId}` },
+    if (!outcome.payable) {
+      // The session must never be usable after the order became ineligible.
+      await this.cancelUnusableIntent(intent.providerPaymentId);
+      throw new ConflictException({
+        code: ERROR_CODES.ORDER_STATE_CHANGED,
+        message: 'The order is no longer payable. No payment session was issued.',
+      });
+    }
+
+    return {
+      payment: { ...outcome.current, providerPaymentId: intent.providerPaymentId },
+      clientSecret: intent.clientSecret,
+    };
+  }
+
+  /** Best effort: an unused intent is cancelled; any failure stays recoverable. */
+  private async cancelUnusableIntent(providerPaymentId: string): Promise<void> {
+    try {
+      await this.provider.cancelPaymentIntent(providerPaymentId);
+    } catch {
+      // The order cancellation path retries this with the stored provider id.
+    }
+  }
+
+  private async failAttempt(attemptId: string, error: unknown): Promise<void> {
+    try {
+      await this.prisma.paymentAttempt.update({
+        where: { id: attemptId },
+        data: {
+          status: 'FAILED',
+          errorCode: 'CAPTURE_FAILED',
+          errorMessage: error instanceof Error ? error.message : 'Unknown error',
+        },
+      });
+    } catch {
+      // The provider error is the one worth reporting; the attempt stays PENDING
+      // and is reused or resolved by the next retry.
+    }
+  }
+
+  /** The mock provider is synchronous and has no network call to wait for. */
+  private async captureMockPayment(payment: Payment, attemptId: string): Promise<unknown> {
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM orders WHERE id = ${payment.orderId}::uuid FOR UPDATE`;
+
+      const order = await tx.order.findUnique({
+        where: { id: payment.orderId },
+        select: { status: true },
+      });
+      if (order?.status !== 'PENDING') {
+        throw new ConflictException({
+          code: ERROR_CODES.ORDER_STATE_CHANGED,
+          message: 'The order is no longer payable.',
         });
-        await tx.paymentAttempt.update({
-          where: { id: attempt.id },
-          data: { status: 'SUCCEEDED', providerPaymentId: `mock_${orderId}` },
-        });
-        await tx.order.update({ where: { id: orderId }, data: { status: 'CONFIRMED' } });
-        await tx.vendorOrder.updateMany({ where: { orderId }, data: { status: 'CONFIRMED' } });
-        return updated;
-      } catch (error) {
-        await tx.paymentAttempt.update({
-          where: { id: attempt.id },
-          data: {
-            status: 'FAILED',
-            errorCode: 'CAPTURE_FAILED',
-            errorMessage: error instanceof Error ? error.message : 'Unknown error',
-          },
-        });
-        throw error;
       }
+
+      const providerPaymentId = `mock_${payment.orderId}`;
+      const claimed = await tx.payment.updateMany({
+        where: { id: payment.id, status: 'PENDING' },
+        data: { status: 'PAID', providerPaymentId },
+      });
+      if (claimed.count === 0) {
+        const latest = await tx.payment.findUnique({ where: { id: payment.id } });
+        if (!latest) throw new NotFoundException('Payment not found.');
+        return latest;
+      }
+
+      await tx.paymentAttempt.update({
+        where: { id: attemptId },
+        data: { status: 'SUCCEEDED', providerPaymentId },
+      });
+      await tx.order.updateMany({
+        where: { id: payment.orderId, status: 'PENDING' },
+        data: { status: 'CONFIRMED' },
+      });
+      await tx.vendorOrder.updateMany({
+        where: { orderId: payment.orderId, status: 'PENDING' },
+        data: { status: 'CONFIRMED' },
+      });
+
+      return tx.payment.findUnique({ where: { id: payment.id } });
     });
   }
 
@@ -139,62 +397,8 @@ export class PaymentsService {
 
     const stableIdempotencyKey = idempotencyKey ?? `buildora_refund_${orderId}`;
 
-    const claimRefundRow = async (): Promise<{ id: string; status: string }> => {
-      const existingRefund = await this.prisma.refund.findFirst({ where: { orderId } });
-      if (existingRefund) {
-        if (existingRefund.status === 'SUCCEEDED') return existingRefund;
-        if (existingRefund.status === 'PENDING') {
-          throw new ServiceUnavailableException('Refund outcome is still pending reconciliation.');
-        }
-        if (existingRefund.status === 'FAILED') {
-          const claimed = await this.prisma.refund.updateMany({
-            where: { id: existingRefund.id, status: 'FAILED' },
-            data: { status: 'PENDING' },
-          });
-          if (claimed.count === 0) {
-            const latest = await this.prisma.refund.findUnique({ where: { id: existingRefund.id } });
-            if (latest?.status === 'SUCCEEDED') return latest;
-            if (latest?.status === 'PENDING') {
-              throw new ServiceUnavailableException('Refund outcome is still pending reconciliation.');
-            }
-            throw new ServiceUnavailableException('Refund claim failed.');
-          }
-          return { ...existingRefund, status: 'PENDING' };
-        }
-        throw new ServiceUnavailableException('Refund outcome is still pending reconciliation.');
-      }
-
-      try {
-        return await this.prisma.refund.create({
-          data: {
-            paymentId: payment.id,
-            orderId,
-            amount: payment.amount,
-            status: 'PENDING',
-            reason,
-          },
-        });
-      } catch (error) {
-        if (error && (error as { code?: string }).code === 'P2002') {
-          const latest = await this.prisma.refund.findFirst({ where: { orderId } });
-          if (latest?.status === 'SUCCEEDED') return latest;
-          if (latest?.status === 'PENDING') {
-            throw new ServiceUnavailableException('Refund outcome is still pending reconciliation.');
-          }
-          if (latest?.status === 'FAILED') {
-            const claimed = await this.prisma.refund.updateMany({
-              where: { id: latest.id, status: 'FAILED' },
-              data: { status: 'PENDING' },
-            });
-            if (claimed.count === 1) return { ...latest, status: 'PENDING' };
-            const refreshed = await this.prisma.refund.findUnique({ where: { id: latest.id } });
-            if (refreshed?.status === 'SUCCEEDED') return refreshed;
-            throw new ServiceUnavailableException('Refund outcome is still pending reconciliation.');
-          }
-        }
-        throw error;
-      }
-    };
+    const claimRefundRow = (): Promise<{ id: string; status: string }> =>
+      this.claimFullRefund(payment, orderId, reason);
 
     if (payment.provider === 'stripe') {
       if (!payment.providerPaymentId) {
@@ -206,7 +410,6 @@ export class PaymentsService {
         return refundRow;
       }
 
-      let stripeSucceeded = false;
       try {
         const stripeRefund = await this.provider.createRefund({
           orderId,
@@ -226,8 +429,6 @@ export class PaymentsService {
           });
           throw new ServiceUnavailableException('Stripe refund did not succeed.');
         }
-        stripeSucceeded = true;
-
         const completedRefund = await this.prisma.$transaction(async (tx) => {
           await tx.refund.update({
             where: { id: refundRow.id },
@@ -253,16 +454,18 @@ export class PaymentsService {
         return completedRefund;
       } catch (error) {
         if (error instanceof ServiceUnavailableException) {
-          // Keep uncertain/failed outcomes as PENDING or FAILED as set above.
+          // A provider-confirmed failure is already stored as FAILED.
           throw error;
         }
-        if (!stripeSucceeded) {
-          await this.prisma.refund.update({
-            where: { id: refundRow.id },
-            data: { status: 'FAILED' },
-          }).catch(() => undefined);
-        }
-        throw new ServiceUnavailableException('Stripe refund failed.');
+        // The provider outcome is unknown (timeout, network error, database
+        // error after provider success). The only safe state is PENDING:
+        // reconciliation resolves it, and a retry is blocked until resolved.
+        // Marking it FAILED would allow a second refund after the idempotency
+        // key expires.
+        throw new ServiceUnavailableException({
+          code: ERROR_CODES.PAYMENT_CANCELLATION_UNCONFIRMED,
+          message: 'Stripe refund outcome is unknown; the refund stays pending reconciliation.',
+        });
       }
     }
 
@@ -452,6 +655,178 @@ export class PaymentsService {
     return this.prisma.refund.findUnique({ where: { id: refund.id } });
   }
 
+  /**
+   * Asks the provider to cancel a PaymentIntent. The result is the only proof
+   * that the payment cannot succeed any more, so callers must not release
+   * coupon usage unless the outcome is `canceled`.
+   */
+  async cancelPaymentIntent(providerPaymentId: string): Promise<unknown> {
+    return this.provider.cancelPaymentIntent(providerPaymentId);
+  }
+
+  /**
+   * Returns the single logical full-refund row of an order, creating it when
+   * needed. A SUCCEEDED row is reused, a FAILED row is re-claimed, and a
+   * PENDING row means the outcome is still unknown.
+   */
+  private async claimFullRefund(
+    payment: { id: string; amount: Prisma.Decimal },
+    orderId: string,
+    reason?: string,
+  ): Promise<{ id: string; status: string }> {
+    const existingRefund = await this.prisma.refund.findFirst({ where: { orderId } });
+    if (existingRefund) {
+      if (existingRefund.status === 'SUCCEEDED') return existingRefund;
+      if (existingRefund.status === 'PENDING') {
+        throw new ServiceUnavailableException('Refund outcome is still pending reconciliation.');
+      }
+      if (existingRefund.status === 'FAILED') {
+        const claimed = await this.prisma.refund.updateMany({
+          where: { id: existingRefund.id, status: 'FAILED' },
+          data: { status: 'PENDING' },
+        });
+        if (claimed.count === 0) {
+          const latest = await this.prisma.refund.findUnique({ where: { id: existingRefund.id } });
+          if (latest?.status === 'SUCCEEDED') return latest;
+          if (latest?.status === 'PENDING') {
+            throw new ServiceUnavailableException('Refund outcome is still pending reconciliation.');
+          }
+          throw new ServiceUnavailableException('Refund claim failed.');
+        }
+        return { ...existingRefund, status: 'PENDING' };
+      }
+      throw new ServiceUnavailableException('Refund outcome is still pending reconciliation.');
+    }
+
+    try {
+      return await this.prisma.refund.create({
+        data: {
+          paymentId: payment.id,
+          orderId,
+          amount: payment.amount,
+          status: 'PENDING',
+          reason,
+        },
+      });
+    } catch (error) {
+      if (error && (error as { code?: string }).code === 'P2002') {
+        const latest = await this.prisma.refund.findFirst({ where: { orderId } });
+        if (latest?.status === 'SUCCEEDED') return latest;
+        if (latest?.status === 'PENDING') {
+          throw new ServiceUnavailableException('Refund outcome is still pending reconciliation.');
+        }
+        if (latest?.status === 'FAILED') {
+          const claimed = await this.prisma.refund.updateMany({
+            where: { id: latest.id, status: 'FAILED' },
+            data: { status: 'PENDING' },
+          });
+          if (claimed.count === 1) return { ...latest, status: 'PENDING' };
+          const refreshed = await this.prisma.refund.findUnique({ where: { id: latest.id } });
+          if (refreshed?.status === 'SUCCEEDED') return refreshed;
+          throw new ServiceUnavailableException('Refund outcome is still pending reconciliation.');
+        }
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Completes a full refund that was already confirmed by the provider.
+   *
+   * The refund row is claimed with a conditional update, so a duplicate
+   * completion cannot release coupon usage twice. Inventory was already
+   * released when the order was cancelled, so it is not released again here.
+   */
+  private async completeFullRefund(
+    refundId: string,
+    paymentId: string,
+    orderId: string,
+    providerRefundId?: string | null,
+  ): Promise<void> {
+    await this.prisma.$transaction(async (tx) => {
+      const claimed = await tx.refund.updateMany({
+        where: { id: refundId, status: 'PENDING' },
+        data: { status: 'SUCCEEDED', providerRefundId: providerRefundId ?? null },
+      });
+      if (claimed.count === 0) return;
+
+      await tx.payment.update({ where: { id: paymentId }, data: { status: 'REFUNDED' } });
+      await tx.order.updateMany({
+        where: { id: orderId, status: { in: ['PENDING', 'CONFIRMED'] } },
+        data: { status: 'CANCELLED' },
+      });
+      await tx.vendorOrder.updateMany({
+        where: { orderId, status: { in: ['PENDING', 'CONFIRMED'] } },
+        data: { status: 'CANCELLED' },
+      });
+      // Release only after the full refund is confirmed.
+      await releaseCouponRedemption(tx, orderId);
+    });
+  }
+
+  /**
+   * Handles a provider-confirmed payment for an order that is already
+   * cancelled. The order is never reconfirmed. Instead the money is returned
+   * through the single full-refund row of the parent order.
+   *
+   * A failed or unconfirmed refund throws a retryable error so the webhook
+   * event stays FAILED and the refund row stays recoverable through
+   * reconciliation. Nothing is reported as successful unless it is.
+   */
+  private async refundLatePaymentForCancelledOrder(
+    orderId: string,
+    paymentId: string,
+  ): Promise<'refunded' | 'refund_already_completed'> {
+    const payment = await this.prisma.payment.findUnique({ where: { id: paymentId } });
+    if (!payment || payment.orderId !== orderId) {
+      throw new NotFoundException('Payment not found for this order.');
+    }
+
+    const refundRow = await this.claimFullRefund(payment, orderId, 'Late payment on a cancelled order.');
+    if (refundRow.status === 'SUCCEEDED') return 'refund_already_completed';
+
+    if (payment.provider !== 'stripe') {
+      // The mock provider confirms refunds synchronously.
+      await this.completeFullRefund(refundRow.id, payment.id, orderId);
+      return 'refunded';
+    }
+
+    if (!payment.providerPaymentId) {
+      throw new ServiceUnavailableException(
+        'Stripe payment has no provider payment id; the full refund stays pending.',
+      );
+    }
+
+    let providerRefund: { providerRefundId: string; status: string };
+    try {
+      providerRefund = await this.provider.createRefund({
+        orderId,
+        paymentId: payment.id,
+        refundId: refundRow.id,
+        providerPaymentId: payment.providerPaymentId,
+        amount: payment.amount,
+        currency: payment.currency,
+        idempotencyKey: `buildora_refund_${orderId}`,
+        reason: 'Late payment on a cancelled order.',
+      });
+    } catch {
+      // The provider outcome is unknown. Keep the row PENDING so reconciliation
+      // can still resolve it; never report success.
+      throw new ServiceUnavailableException('Late full refund outcome is unknown; it stays recoverable.');
+    }
+
+    if (providerRefund.status !== 'succeeded') {
+      await this.prisma.refund.update({
+        where: { id: refundRow.id },
+        data: { status: 'FAILED', providerRefundId: providerRefund.providerRefundId ?? null },
+      });
+      throw new ServiceUnavailableException('Late full refund did not succeed.');
+    }
+
+    await this.completeFullRefund(refundRow.id, payment.id, orderId, providerRefund.providerRefundId);
+    return 'refunded';
+  }
+
   async handleWebhook(
     provider: string,
     eventId: string,
@@ -597,6 +972,8 @@ export class PaymentsService {
       }
 
       let outcome = 'processed';
+      let refundRequired = false;
+      let refundPaymentId: string | null = null;
       await this.prisma.$transaction(async (tx) => {
         const payment = await tx.payment.findUnique({ where: { id: paymentId } });
         if (!payment || payment.orderId !== orderId || payment.provider !== 'stripe' || payment.providerPaymentId !== intent.id) {
@@ -611,30 +988,59 @@ export class PaymentsService {
           throw new BadRequestException('Stripe event amount or currency does not match.');
         }
 
-        if (payment.status === 'PAID' || payment.status === 'REFUNDED') {
-          outcome = 'already_paid';
-          return;
-        }
-        if (payment.status === 'FAILED') {
-          outcome = 'recovered';
-        }
-        if (payment.status !== 'PENDING' && payment.status !== 'FAILED') {
+        if (payment.status === 'REFUNDED') {
+          outcome = 'already_refunded';
           return;
         }
 
-        await tx.payment.update({
-          where: { id: payment.id },
-          data: { status: 'PAID', providerPaymentId: intent.id },
-        });
+        if (payment.status !== 'PAID') {
+          if (payment.status !== 'PENDING' && payment.status !== 'FAILED') {
+            outcome = 'ignored_payment_state';
+            return;
+          }
+          // Record the money that was actually taken, even when the local
+          // cancellation already marked the payment as failed.
+          await tx.payment.update({
+            where: { id: payment.id },
+            data: { status: 'PAID', providerPaymentId: intent.id },
+          });
+          if (payment.status === 'FAILED') {
+            outcome = 'recovered';
+          }
+        }
 
         const order = await tx.order.findUnique({ where: { id: orderId }, select: { status: true } });
-        if (order?.status === 'PENDING') {
-          await tx.order.updateMany({ where: { id: orderId, status: 'PENDING' }, data: { status: 'CONFIRMED' } });
-          await tx.vendorOrder.updateMany({ where: { orderId, status: 'PENDING' }, data: { status: 'CONFIRMED' } });
-        } else {
-          outcome = 'order_ineligible';
+        if (!order) {
+          throw new BadRequestException('Stripe event order is missing.');
         }
+        if (order.status === 'PENDING') {
+          const confirmed = await tx.order.updateMany({
+            where: { id: orderId, status: 'PENDING' },
+            data: { status: 'CONFIRMED' },
+          });
+          if (confirmed.count > 0) {
+            await tx.vendorOrder.updateMany({ where: { orderId, status: 'PENDING' }, data: { status: 'CONFIRMED' } });
+          }
+          return;
+        }
+        if (order.status === 'CANCELLED') {
+          // Never reconfirm a cancelled order. The money is returned through
+          // the single full-refund row of the parent order instead.
+          refundRequired = true;
+          refundPaymentId = payment.id;
+          return;
+        }
+
+        outcome = 'order_ineligible';
       });
+
+      if (refundRequired && refundPaymentId) {
+        // Runs outside the transaction because it calls the provider. A failed
+        // or unconfirmed refund throws, so the event stays FAILED and retryable.
+        await this.refundLatePaymentForCancelledOrder(orderId, refundPaymentId);
+        outcome = 'late_success_refunded';
+      }
+
       return { outcome };
     }
 
@@ -683,28 +1089,43 @@ export class PaymentsService {
   }
 
   private async applyPaymentSuccess(orderId: string, providerPaymentId: string): Promise<void> {
+    let latePaymentId: string | null = null;
+
     await this.prisma.$transaction(async (tx) => {
-      const payment = await tx.payment.findFirst({ where: { orderId, status: 'PENDING' } });
+      const pendingPayment = await tx.payment.findFirst({ where: { orderId, status: 'PENDING' } });
+      const payment = pendingPayment ?? (await tx.payment.findFirst({ where: { orderId, status: 'PAID' } }));
       if (!payment) return;
 
       // Record the paid attempt, but only confirm the order when it is still
       // PENDING. A late success after cancellation must not reopen the order.
-      await tx.payment.update({
-        where: { id: payment.id },
-        data: { status: 'PAID', providerPaymentId },
-      });
+      if (pendingPayment) {
+        await tx.payment.update({
+          where: { id: payment.id },
+          data: { status: 'PAID', providerPaymentId },
+        });
+      }
 
       const confirmed = await tx.order.updateMany({
         where: { id: orderId, status: 'PENDING' },
         data: { status: 'CONFIRMED' },
       });
-      if (confirmed.count === 0) return;
+      if (confirmed.count > 0) {
+        await tx.vendorOrder.updateMany({
+          where: { orderId, status: 'PENDING' },
+          data: { status: 'CONFIRMED' },
+        });
+        return;
+      }
 
-      await tx.vendorOrder.updateMany({
-        where: { orderId, status: 'PENDING' },
-        data: { status: 'CONFIRMED' },
-      });
+      const order = await tx.order.findUnique({ where: { id: orderId }, select: { status: true } });
+      if (order?.status === 'CANCELLED') {
+        latePaymentId = payment.id;
+      }
     });
+
+    if (latePaymentId) {
+      await this.refundLatePaymentForCancelledOrder(orderId, latePaymentId);
+    }
   }
 
   private async applyPaymentFailure(orderId: string): Promise<void> {
