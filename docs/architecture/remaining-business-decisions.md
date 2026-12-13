@@ -458,6 +458,49 @@ Blocked modules: none solely due to coupon allocation; implementation remains su
 
 ERD/database impact: nullable `coupons.per_user_limit`; `coupon_redemptions.status` and `released_at`; unique index `coupon_redemptions_coupon_id_order_id_key`.
 
+## Payment Initiation and Cancellation Coordination — APPROVED implementation rule
+
+Payment initiation and order cancellation must never finalize contradictory states. The
+implementation uses durable database state only; no in-memory lock is required.
+
+1. Payment initiation runs in three steps. A short transaction locks the order row
+   (`SELECT ... FOR UPDATE`) and claims the single in-flight `PaymentAttempt`. The Stripe
+   call runs with no transaction open. A second short transaction locks the order row
+   again, re-reads the order and payment, and only then stores the provider id and
+   returns the client secret.
+2. A retry or crash replay reuses the same attempt and the stable Stripe idempotency key
+   `buildora_payment_intent_<paymentId>`. Stripe returns the same PaymentIntent, so no
+   second logical payment or extra charge is created. Stripe keeps an idempotency key
+   for 24 hours only, so the key is replayed only below a 23-hour safety limit.
+2a. After that limit the key is never replayed. The store looks the intent up on the
+   provider side by the persisted payment id (`metadata['paymentId']`) and uses the
+   found intent. If no intent exists, a new stable recovery key
+   `buildora_payment_intent_recover_<paymentId>` is used. In both cases the client
+   secret is returned only after the provider id is persisted, so an intent that was
+   never persisted was never exposed and cannot be paid.
+3. If the order is cancelled, completed, or no longer `PENDING` when the intent is
+   recorded, the provider id is still stored (to allow cancellation or refund) but the
+   client secret is never returned. The intent is cancelled instead, and the caller gets
+   a `409` with `ORDER_STATE_CHANGED`.
+4. Cancellation resolves an unresolved initiation before it cancels anything. If a
+   Stripe payment has a `PENDING` attempt but no stored provider id, cancellation
+   replays the same idempotent creation to obtain the intent, then cancels it and
+   requires a provider-confirmed `canceled` outcome.
+5. Cancellation releases coupon usage only when the transaction proves that no attempt
+   is `PENDING` and every Stripe intent was confirmed cancelled (`canceled`). Otherwise
+   it returns `503` with `PAYMENT_CANCELLATION_UNCONFIRMED` and nothing is released.
+6. A payment success that arrives after cancellation never reconfirms the order. It is
+   recorded as `PAID` and resolved through the single full-refund row of the parent
+   order, which reuses `buildora_refund_<orderId>`. A failed or uncertain refund stays
+   recoverable through reconciliation and is never reported as successful.
+7. A refund with an unknown provider outcome (timeout, network error, database error
+   after provider success) stays `PENDING`, never `FAILED`. Only a provider-confirmed
+   rejection is stored as `FAILED`. A `PENDING` refund blocks a new attempt until
+   admin reconciliation resolves it, so one logical refund per order is preserved.
+   A `FAILED` refund may be retried on the same row with the same idempotency key.
+8. These rules add no database table, column, or migration. They reuse `payments`,
+   `payment_attempts`, `refunds`, and `webhook_events`.
+
 ## Stripe Provider Currency Policy — APPROVED implementation rule
 
 Platform accounting keeps ISO 4217 minor units. The Stripe adapter owns a separate amount policy because Stripe does not always use the ISO exponent:

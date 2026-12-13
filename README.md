@@ -7,8 +7,10 @@ The project is a **modular monolith** built with NestJS, Prisma, and PostgreSQL.
 designed to run as a Vercel serverless HTTP API while keeping domain logic, data access,
 and external integrations independently replaceable.
 
-> **Status:** Foundation complete (Stage 2). Authentication, RBAC, and business modules
-> are implemented incrementally. See [Roadmap](#roadmap) for what is and is not built yet.
+> **Status:** Backend feature-complete for the approved portfolio scope. All backend
+> modules are implemented and unit-tested. Live PostgreSQL integration testing and
+> external-provider runtime checks are still open; see [Roadmap](#roadmap) and
+> `docs/feature-checklist.md` for the exact state.
 
 ---
 
@@ -560,14 +562,16 @@ runs. The email module compiles each template once and caches it in memory.
 | --- | --- | --- |
 | 1 | Repository inspection and implementation plan | Complete |
 | 2 | Foundation: config, Prisma, logging, errors, Swagger, health, Vercel entry | Complete |
-| 3 | Authentication: register, login, refresh rotation, verification, reset, sessions | Next |
-| 4 | RBAC and tenant isolation | Planned |
-| 5 | Users, vendors, catalog, inventory, cart, orders, payments, payouts, shipping | Planned |
-| 6 | Notifications, messaging, reviews, support, admin, analytics, RFQ, coupons, jobs | Planned |
-| 7 | Full test suite, CI, deployment hardening | Planned |
+| 3 | Authentication: register, login, refresh rotation, verification, reset, sessions | Complete |
+| 4 | RBAC and tenant isolation | Complete |
+| 5 | Users, vendors, catalog, inventory, cart, orders, payments, shipping | Complete (payouts are simulated records only; no payout API) |
+| 6 | Notifications, messaging, reviews, admin, analytics, RFQ, coupons, jobs | Complete |
+| 7 | Full test suite, CI, deployment hardening | Unit suite complete (690 tests); PostgreSQL integration tests and CI still open |
 
-Each stage is implemented, tested, and reviewed before the next one starts. Features are
-never marked complete until they are implemented and covered by tests.
+Features are never marked complete until they are implemented and covered by tests.
+Payment initiation and order cancellation are coordinated durably: a database row lock
+is never held during a Stripe call, and a PaymentIntent created after an order became
+ineligible is cancelled instead of being returned to the client.
 
 ---
 

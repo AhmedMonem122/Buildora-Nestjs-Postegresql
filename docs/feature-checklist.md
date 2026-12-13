@@ -21,9 +21,15 @@ Dependency-ordered. Statuses are evidence-based (code + unit tests; DB behavior 
 - [x] Inventory (S6): per-listing stock quantity/reserved, atomic row-locked updates
 - [x] Cart (S7) (implemented; DB unverified)
 - [x] Checkout / orders (S8) (implemented; DB unverified)
-- [x] Payments / webhooks (S9) (mock provider; Stripe test optional; DB unverified)
+- [x] Payments / webhooks (S9) (mock + Stripe test adapter; DB unverified)
+- [x] Payment initiation / cancellation coordination (durable attempt claim, no DB
+      transaction across a provider call, ineligible intent never exposed, crash
+      recovery through the stable per-payment idempotency key, provider-side lookup
+      after the Stripe 24-hour key limit)
+- [x] Late payment success on a cancelled order (full-refund recovery, one refund row)
 - [x] Shipping (S10) (implemented; DB unverified)
-- [x] Payouts / ledger (S11) (schema + model; service minimal)
+- [x] Payouts / ledger (S11): schema and simulated financial snapshots only; no payout
+      API or balance workflow is implemented (deferred, not part of MVP frontend scope)
 
 ## Platform features
 - [x] Notifications (S12): in-app + Brevo/Pug email, REST endpoints, unit tests
@@ -37,16 +43,21 @@ Dependency-ordered. Statuses are evidence-based (code + unit tests; DB behavior 
 - [x] Supabase Realtime (S20): best-effort broadcast on notification creation
 
 ## Cross-cutting
-- [ ] Catalog E2E + integration tests (blocked: no disposable local PostgreSQL)
-- [ ] Attribute/product/variant integration tests (blocked: no disposable local PostgreSQL)
+- [x] Type checking, ESLint, production build, Prisma validate/generate
+- [x] Unit and service/controller suite: 76 files, 690 tests
+- [ ] PostgreSQL integration / E2E tests for row locks, advisory locks, and concurrent
+      cancellation (blocked: no disposable local PostgreSQL; Neon must not be used)
+- [ ] Runtime verification against Stripe Test Mode, Brevo, and Supabase (needs
+      credentials and a real test environment; never run in this build)
 
-## Blockers
-- No disposable local PostgreSQL / DATABASE_URL_TEST; Neon not to be used for tests.
-- Approved ERD for products/attributes/variants partially specified beyond catalog architecture decisions.
-- Reviews (S14) blocked on Orders and approved purchase-verification rules.
-- Admin / analytics (S15) blocked on approved platform permission keys.
-- Coupons (S17) blocked on Checkout/Orders and pricing/commission rules.
-- Cart (S7), Checkout/Orders (S8), Payments (S9), Shipping (S10), Payouts (S11) blocked on pricing/commission rules.
+## Genuine remaining limitations (not blockers to frontend work)
+- Row-lock, advisory-lock, and migration behavior is proven by mocked unit tests only.
+- Simulated payouts have schema records but no API, scheduler, or state workflow.
+- Background job worker endpoint exists; no production handlers are registered and
+  stale `PROCESSING` jobs are not recovered automatically.
+- MFA and routine platform role assignment are deliberately out of MVP scope.
+- Provisioning `platform.admin.view` / `platform.admin.manage` still needs an owner
+  decision; the seed grants only `platform.catalog.manage`.
 
 ## Deferred Operational Limitations
 
