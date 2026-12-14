@@ -1,11 +1,15 @@
-import { BadRequestException, Body, Controller, Param, ParseUUIDPipe, Post, Req, UseGuards } from '@nestjs/common';
-import type { Request } from 'express';
 import {
-  ApiBearerAuth,
-  ApiOperation,
-  ApiTags,
-  ApiResponse,
-} from '@nestjs/swagger';
+  BadRequestException,
+  Body,
+  Controller,
+  Param,
+  ParseUUIDPipe,
+  Post,
+  Req,
+  UseGuards,
+} from '@nestjs/common';
+import type { Request } from 'express';
+import { ApiBearerAuth, ApiOperation, ApiTags, ApiResponse } from '@nestjs/swagger';
 import { CurrentUser } from '../../common/auth/current-user.decorator.js';
 import { Public } from '../../common/decorators/public.decorator.js';
 import type { AuthenticatedUser } from '../../common/auth/authenticated-user.interface.js';
@@ -16,22 +20,29 @@ import { CapturePaymentDto } from './dto/capture-payment.dto.js';
 import { RefundPaymentDto } from './dto/refund-payment.dto.js';
 
 @ApiTags('Payments')
-@ApiBearerAuth()
 @Controller('payments')
 export class PaymentsController {
   constructor(private readonly service: PaymentsService) {}
 
+  @ApiBearerAuth()
   @Post('orders/:orderId/capture')
   @ApiOperation({
     summary: 'Capture or create a payment for an order',
     description:
       'Idempotent per payment. Stripe uses one stable PaymentIntent per payment, so retries never create a second intent. A transaction is never held while Stripe is called. If the order stops being payable during initiation, no client secret is returned and the intent is cancelled.',
   })
-  @ApiResponse({ status: 200, description: 'Payment captured (mock) or PaymentIntent created (Stripe).' })
-  @ApiResponse({ status: 201, description: 'Payment captured (mock) or PaymentIntent created (Stripe).' })
+  @ApiResponse({
+    status: 200,
+    description: 'Payment captured (mock) or PaymentIntent created (Stripe).',
+  })
+  @ApiResponse({
+    status: 201,
+    description: 'Payment captured (mock) or PaymentIntent created (Stripe).',
+  })
   @ApiResponse({
     status: 409,
-    description: 'The order is no longer payable (ORDER_STATE_CHANGED). No payment session was issued.',
+    description:
+      'The order is no longer payable (ORDER_STATE_CHANGED). No payment session was issued.',
   })
   async capture(
     @CurrentUser() user: AuthenticatedUser,
@@ -41,6 +52,7 @@ export class PaymentsController {
     return this.service.capture(user.userId, orderId, body?.idempotencyKey);
   }
 
+  @ApiBearerAuth()
   @Post('orders/:orderId/refund')
   @ApiOperation({ summary: 'Refund an order (full refund)' })
   @ApiResponse({ status: 200, description: 'Refund completed or already exists.' })
@@ -54,6 +66,7 @@ export class PaymentsController {
   }
 
   @UseGuards(PlatformAuthorizationGuard)
+  @ApiBearerAuth()
   @Post('refunds/:refundId/reconcile')
   @RequirePlatformPermission('platform.admin.manage')
   @ApiOperation({ summary: 'Reconcile an uncertain (PENDING) Stripe refund (platform admin only)' })
