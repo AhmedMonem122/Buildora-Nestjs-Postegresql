@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { PlatformAuthorizationModule } from '../../common/auth/platform-authorization.module.js';
 import { EmailModule } from '../../infrastructure/email/email.module.js';
 import { AccessTokenService } from './access-token.service.js';
 import { AuthCookieService } from './auth-cookie.service.js';
@@ -18,7 +19,7 @@ import { SecurityEventRecorder } from './security-event.recorder.js';
 import { SessionService } from './session.service.js';
 
 @Module({
-  imports: [EmailModule],
+  imports: [PlatformAuthorizationModule, EmailModule],
   controllers: [AuthController],
   providers: [
     AuthService,
