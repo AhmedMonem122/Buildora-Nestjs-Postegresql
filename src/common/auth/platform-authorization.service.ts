@@ -90,6 +90,50 @@ export class PlatformAuthorizationService {
     }
   }
 
+  /**
+   * Returns every recognized platform permission key granted to the user via the
+   * persisted global platform RBAC chain. Empty array when the user has none.
+   */
+  async listPermissions(userId: string): Promise<string[]> {
+    try {
+      const roleAssignments = await this.prisma.userPlatformRole.findMany({
+        where: { userId },
+        select: {
+          platformRole: {
+            select: {
+              permissions: {
+                select: {
+                  platformPermission: {
+                    select: { key: true },
+                  },
+                },
+              },
+            },
+          },
+        },
+      });
+
+      const keys = new Set<string>();
+      for (const assignment of roleAssignments) {
+        for (const grant of assignment.platformRole.permissions) {
+          const key = grant.platformPermission.key;
+          if (isRecognizedPlatformPermissionKey(key)) {
+            keys.add(key);
+          }
+        }
+      }
+
+      return [...keys].sort();
+    } catch (error: unknown) {
+      return this.serviceFailureAsEmpty(error);
+    }
+  }
+
+  private serviceFailureAsEmpty(error: unknown): string[] {
+    this.serviceFailure(error);
+    return [];
+  }
+
   private serviceFailure(error: unknown): PlatformAuthorizationResult {
     const mapped = this.prismaErrorMapper.map(error);
 

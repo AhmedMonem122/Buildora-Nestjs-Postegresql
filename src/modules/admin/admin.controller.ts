@@ -1,10 +1,20 @@
-import { Controller, Get, Param, ParseUUIDPipe, Post, UseGuards } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Param,
+  ParseUUIDPipe,
+  Post,
+  UseGuards,
+} from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { CurrentUser } from '../../common/auth/current-user.decorator.js';
 import type { AuthenticatedUser } from '../../common/auth/authenticated-user.interface.js';
 import { PlatformAuthorizationGuard } from '../../common/auth/platform-authorization.guard.js';
 import { RequirePlatformPermission } from '../../common/decorators/require-platform-permission.decorator.js';
 import { AdminService } from './admin.service.js';
+import { AssignRoleDto } from './dto/assign-role.dto.js';
 
 @ApiTags('Admin')
 @ApiBearerAuth()
@@ -32,6 +42,45 @@ export class AdminController {
   @ApiOperation({ summary: 'Get user (admin view)' })
   async user(@Param('id', new ParseUUIDPipe({ version: 7 })) id: string): Promise<unknown> {
     return this.service.getUser(id);
+  }
+
+  @Get('users/:id/roles')
+  @RequirePlatformPermission('platform.users.manage')
+  @ApiOperation({ summary: 'Get user roles and permissions (admin view)' })
+  async userRoles(@Param('id', new ParseUUIDPipe({ version: 7 })) id: string): Promise<unknown> {
+    return this.service.getUserWithRoles(id);
+  }
+
+  @Post('users/:id/roles')
+  @RequirePlatformPermission('platform.users.manage')
+  @ApiOperation({ summary: 'Assign a platform role to a user' })
+  async assignRole(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', new ParseUUIDPipe({ version: 7 })) id: string,
+    @Body() dto: AssignRoleDto,
+  ): Promise<unknown> {
+    return this.service.assignPlatformRole(user.userId, id, dto.roleKey);
+  }
+
+  @Delete('users/:id/roles/:roleKey')
+  @RequirePlatformPermission('platform.users.manage')
+  @ApiOperation({ summary: 'Remove a platform role from a user' })
+  async removeRole(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', new ParseUUIDPipe({ version: 7 })) id: string,
+    @Param('roleKey') roleKey: string,
+  ): Promise<unknown> {
+    return this.service.removePlatformRole(user.userId, id, roleKey);
+  }
+
+  @Post('users/:id/convert-to-vendor')
+  @RequirePlatformPermission('platform.vendors.manage')
+  @ApiOperation({ summary: 'Convert a customer account to a vendor (admin onboarding)' })
+  async convertToVendor(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', new ParseUUIDPipe({ version: 7 })) id: string,
+  ): Promise<unknown> {
+    return this.service.convertToVendor(user.userId, id);
   }
 
   @Post('users/:id/suspend')

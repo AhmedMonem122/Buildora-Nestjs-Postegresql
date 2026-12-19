@@ -12,7 +12,9 @@ type UserProfileSource = Pick<
   | 'status'
   | 'emailVerifiedAt'
   | 'createdAt'
->;
+> & {
+  permissions: string[];
+};
 
 export function toUserProfile(user: UserProfileSource): UserProfileDto {
   return {
@@ -25,5 +27,6 @@ export function toUserProfile(user: UserProfileSource): UserProfileDto {
     status: user.status,
     emailVerifiedAt: user.emailVerifiedAt,
     createdAt: user.createdAt,
+    permissions: user.permissions,
   };
 }

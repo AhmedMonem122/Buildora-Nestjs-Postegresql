@@ -11,6 +11,7 @@ describe('toPublicUser', () => {
       status: 'ACTIVE' as const,
       emailVerifiedAt: null,
       createdAt,
+      permissions: [],
     };
 
     expect(toPublicUser(user)).toEqual({
@@ -21,6 +22,7 @@ describe('toPublicUser', () => {
       status: 'ACTIVE',
       emailVerifiedAt: null,
       createdAt,
+      permissions: [],
     });
   });
 
@@ -35,6 +37,7 @@ describe('toPublicUser', () => {
           status: 'ACTIVE',
           emailVerifiedAt: null,
           createdAt: new Date(),
+          permissions: [],
         }),
       ),
     );

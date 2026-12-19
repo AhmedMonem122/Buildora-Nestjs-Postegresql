@@ -2,111 +2,83 @@ import 'dotenv/config';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { PrismaClient } from '../src/generated/prisma/client.js';
 
-/**
- * Platform RBAC baseline seed (docs/architecture/identity-access-schema.md §19).
- *
- * Seeds only catalogs: the `SUPER_ADMIN` platform role, the
- * `platform.catalog.manage` platform permission, and the grant that joins them.
- * It creates no users, vendors, memberships, or role assignments, and it is
- * safe to run repeatedly: keyed catalogs upsert on `key` and the grant upserts
- * on its composite identity `(platformRoleId, platformPermissionId)`.
- */
-
-const SUPER_ADMIN_ROLE = {
-  key: 'SUPER_ADMIN',
-  name: 'Super Administrator',
-  description: 'Unrestricted platform administrator role.',
-} as const;
-
-const CATALOG_MANAGE_PERMISSION = {
-  key: 'platform.catalog.manage',
-  description: 'Manage platform role and permission catalogs.',
-} as const;
-
-/**
- * Seed writes are privileged provisioning DML, so they use the direct
- * (non-pooled) connection when one is configured.
- */
 const connectionString = process.env.DIRECT_URL ?? process.env.DATABASE_URL;
+if (!connectionString) throw new Error('DATABASE_URL required');
 
-async function seed(): Promise<void> {
-  if (!connectionString) {
-    throw new Error('DIRECT_URL or DATABASE_URL must be set to run the platform RBAC seed.');
+const adapter = new PrismaPg({ connectionString, max: 1, connectionTimeoutMillis: 5000 });
+const prisma = new PrismaClient({ adapter });
+
+const PLATFORM_PERMISSION_KEYS: string[] = [
+  'platform.admin.view',
+  'platform.admin.manage',
+  'platform.catalog.manage',
+  'platform.users.manage',
+  'platform.vendors.manage',
+  'platform.orders.manage',
+  'platform.payments.manage',
+  'platform.coupons.manage',
+  'platform.security.manage',
+];
+
+async function main() {
+  // Create all platform permissions (idempotent)
+  for (const key of PLATFORM_PERMISSION_KEYS) {
+    await prisma.platformPermission.upsert({
+      where: { key },
+      create: {
+        key,
+        description: `Platform permission: ${key}`,
+      },
+      update: {},
+    });
   }
 
-  const adapter = new PrismaPg({
-    connectionString,
-    max: 1,
-    connectionTimeoutMillis: 5_000,
-    application_name: 'buildora-seed',
+  // Create SUPER_ADMIN platform role (idempotent)
+  const superAdminRole = await prisma.platformRole.upsert({
+    where: { key: 'SUPER_ADMIN' },
+    create: {
+      key: 'SUPER_ADMIN',
+      name: 'Super Administrator',
+      description: 'Highest platform-level administrative role with all platform permissions.',
+      isSystem: true,
+    },
+    update: {
+      name: 'Super Administrator',
+      description: 'Highest platform-level administrative role with all platform permissions.',
+      isSystem: true,
+    },
   });
-  const prisma = new PrismaClient({ adapter, log: ['warn', 'error'] });
 
-  try {
-    const result = await prisma.$transaction(async (tx) => {
-      const role = await tx.platformRole.upsert({
-        where: { key: SUPER_ADMIN_ROLE.key },
-        create: {
-          key: SUPER_ADMIN_ROLE.key,
-          name: SUPER_ADMIN_ROLE.name,
-          description: SUPER_ADMIN_ROLE.description,
-          isSystem: true,
-        },
-        update: {
-          name: SUPER_ADMIN_ROLE.name,
-          description: SUPER_ADMIN_ROLE.description,
-          isSystem: true,
-        },
-        select: { id: true, key: true },
-      });
+  // Assign all permissions to SUPER_ADMIN (idempotent)
+  const permissions = await prisma.platformPermission.findMany({
+    where: { key: { in: PLATFORM_PERMISSION_KEYS } },
+    select: { id: true },
+  });
 
-      const permission = await tx.platformPermission.upsert({
-        where: { key: CATALOG_MANAGE_PERMISSION.key },
-        create: {
-          key: CATALOG_MANAGE_PERMISSION.key,
-          description: CATALOG_MANAGE_PERMISSION.description,
-        },
-        update: {
-          description: CATALOG_MANAGE_PERMISSION.description,
-        },
-        select: { id: true, key: true },
-      });
-
-      const grant = await tx.platformRolePermission.upsert({
-        where: {
-          platformRoleId_platformPermissionId: {
-            platformRoleId: role.id,
-            platformPermissionId: permission.id,
-          },
-        },
-        create: {
-          platformRoleId: role.id,
+  for (const permission of permissions) {
+    await prisma.platformRolePermission.upsert({
+      where: {
+        platformRoleId_platformPermissionId: {
+          platformRoleId: superAdminRole.id,
           platformPermissionId: permission.id,
         },
-        update: {},
-        select: { platformRoleId: true, platformPermissionId: true },
-      });
-
-      return { role, permission, grant };
+      },
+      create: {
+        platformRoleId: superAdminRole.id,
+        platformPermissionId: permission.id,
+      },
+      update: {},
     });
-
-    console.log(
-      [
-        'Platform RBAC seed complete:',
-        `  role       ${result.role.key} (${result.role.id})`,
-        `  permission ${result.permission.key} (${result.permission.id})`,
-        `  grant      ${result.role.key} -> ${result.permission.key} (${result.grant.platformRoleId}, ${result.grant.platformPermissionId})`,
-      ].join('\n'),
-    );
-  } finally {
-    await prisma.$disconnect();
   }
+
+  console.log(
+    `Seeded ${permissions.length} platform permissions and SUPER_ADMIN role with all permissions assigned.`,
+  );
 }
 
-try {
-  await seed();
-} catch (error) {
-  console.error('Platform RBAC seed failed.');
-  console.error(error instanceof Error ? error.message : error);
-  process.exitCode = 1;
-}
+main()
+  .catch((e) => {
+    console.error(e);
+    process.exit(1);
+  })
+  .finally(() => prisma.$disconnect());

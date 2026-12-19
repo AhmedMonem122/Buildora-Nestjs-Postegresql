@@ -5,9 +5,15 @@ import type { PlatformAuthorizationRequirement } from './platform-authorization.
  * module never creates, seeds, inserts, or upserts permission records.
  */
 export const RECOGNIZED_PLATFORM_PERMISSION_KEYS = [
-  'platform.catalog.manage',
   'platform.admin.view',
   'platform.admin.manage',
+  'platform.catalog.manage',
+  'platform.users.manage',
+  'platform.vendors.manage',
+  'platform.orders.manage',
+  'platform.payments.manage',
+  'platform.coupons.manage',
+  'platform.security.manage',
 ] as const;
 
 export type RecognizedPlatformPermissionKey = (typeof RECOGNIZED_PLATFORM_PERMISSION_KEYS)[number];

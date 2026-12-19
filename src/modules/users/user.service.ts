@@ -9,6 +9,7 @@ import {
 import { ERROR_CODES } from '../../common/constants/error-codes.js';
 import { Prisma, type UserStatus } from '../../generated/prisma/client.js';
 import { PrismaService } from '../../infrastructure/database/prisma.service.js';
+import { PlatformAuthorizationService } from '../../common/auth/platform-authorization.service.js';
 import type { UpdateUserDto } from './dto/update-user.dto.js';
 import type { UserProfileDto } from './dto/user-profile.dto.js';
 import { toUserProfile } from './user-profile.mapper.js';
@@ -29,13 +30,19 @@ const PROFILE_FIELDS = {
 
 @Injectable()
 export class UserService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly platformAuthorization: PlatformAuthorizationService,
+  ) {}
 
   async getProfile(userId: string): Promise<UserProfileDto> {
-    const user = await this.prisma.user.findUnique({
-      where: { id: userId },
-      select: PROFILE_FIELDS,
-    });
+    const [user, permissions] = await Promise.all([
+      this.prisma.user.findUnique({
+        where: { id: userId },
+        select: PROFILE_FIELDS,
+      }),
+      this.platformAuthorization.listPermissions(userId),
+    ]);
 
     if (!user) {
       throw this.userNotFound();
@@ -43,7 +50,7 @@ export class UserService {
 
     this.assertActive(user.status);
 
-    return toUserProfile(user);
+    return toUserProfile({ ...user, permissions });
   }
 
   async updateProfile(userId: string, dto: UpdateUserDto): Promise<UserProfileDto> {
@@ -77,13 +84,16 @@ export class UserService {
     }
 
     try {
-      const updated = await this.prisma.user.update({
-        where: { id: userId },
-        data,
-        select: PROFILE_FIELDS,
-      });
+      const [updated, permissions] = await Promise.all([
+        this.prisma.user.update({
+          where: { id: userId },
+          data,
+          select: PROFILE_FIELDS,
+        }),
+        this.platformAuthorization.listPermissions(userId),
+      ]);
 
-      return toUserProfile(updated);
+      return toUserProfile({ ...updated, permissions });
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
         throw new ConflictException({

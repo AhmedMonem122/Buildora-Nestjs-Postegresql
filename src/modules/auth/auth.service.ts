@@ -15,6 +15,7 @@ import { AccessTokenService } from './access-token.service.js';
 import { AuthTokenService } from './auth-token.service.js';
 import { CsrfService } from './csrf.service.js';
 import { LoginUserDto } from './dto/login-user.dto.js';
+import { PlatformAuthorizationService } from '../../common/auth/platform-authorization.service.js';
 import { RegisterUserDto } from './dto/register-user.dto.js';
 import type { PublicUserDto } from './dto/public-user.dto.js';
 import { normalizeEmail } from './email-normalizer.js';
@@ -83,6 +84,7 @@ export class AuthService {
     private readonly accessTokenService: AccessTokenService,
     private readonly csrfService: CsrfService,
     private readonly emailService: EmailService,
+    private readonly platformAuthorizationService: PlatformAuthorizationService,
     configService: ConfigService,
   ) {
     this.cookieMode = configService.getOrThrow<AuthConfig>('auth').refreshCookie.enabled;
@@ -136,7 +138,13 @@ export class AuthService {
       token: verificationToken,
     });
 
-    return toPublicUser(createdUser);
+    await this.emailService.sendWelcomeEmail({
+      userId: createdUser.id,
+      email: createdUser.email,
+      firstName: createdUser.firstName,
+    });
+
+    return this.toPublicUserWithPermissions(createdUser);
   }
 
   /**
@@ -235,12 +243,14 @@ export class AuthService {
         : undefined;
 
       return {
-        user: toPublicUser({ ...user, status: reactivating ? 'ACTIVE' : user.status }),
+        user: { ...user, status: reactivating ? 'ACTIVE' : user.status },
         sessionId: created.session.id,
         csrfToken,
         idleTtlSeconds: created.idleTtlSeconds,
       };
     });
+
+    const publicUser = await this.toPublicUserWithPermissions(transactionResult.user);
 
     const accessToken = await this.accessTokenService.issue(
       transactionResult.user.id,
@@ -248,13 +258,18 @@ export class AuthService {
     );
 
     return {
-      user: transactionResult.user,
+      user: publicUser,
       accessToken: accessToken.token,
       refreshToken,
       csrfToken: transactionResult.csrfToken,
       expiresIn: accessToken.expiresIn,
       idleTtlSeconds: transactionResult.idleTtlSeconds,
     };
+  }
+
+  private async toPublicUserWithPermissions(user: User): Promise<PublicUserDto> {
+    const permissions = await this.platformAuthorizationService.listPermissions(user.id);
+    return toPublicUser({ ...user, permissions });
   }
 
   private invalidCredentials(): UnauthorizedException {

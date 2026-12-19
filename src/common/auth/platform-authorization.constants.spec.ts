@@ -10,7 +10,17 @@ import {
 
 describe('platform authorization constants', () => {
   it('contains exactly the approved permission tuple', () => {
-    expect(RECOGNIZED_PLATFORM_PERMISSION_KEYS).toEqual(['platform.catalog.manage', 'platform.admin.view', 'platform.admin.manage']);
+    expect(RECOGNIZED_PLATFORM_PERMISSION_KEYS).toEqual([
+      'platform.admin.view',
+      'platform.admin.manage',
+      'platform.catalog.manage',
+      'platform.users.manage',
+      'platform.vendors.manage',
+      'platform.orders.manage',
+      'platform.payments.manage',
+      'platform.coupons.manage',
+      'platform.security.manage',
+    ]);
   });
 
   it('recognizes the exact approved key', () => {
@@ -20,6 +30,15 @@ describe('platform authorization constants', () => {
   it('recognizes approved admin keys', () => {
     expect(isRecognizedPlatformPermissionKey('platform.admin.view')).toBe(true);
     expect(isRecognizedPlatformPermissionKey('platform.admin.manage')).toBe(true);
+  });
+
+  it('recognizes approved user/vendor/order/payment/coupon/security keys', () => {
+    expect(isRecognizedPlatformPermissionKey('platform.users.manage')).toBe(true);
+    expect(isRecognizedPlatformPermissionKey('platform.vendors.manage')).toBe(true);
+    expect(isRecognizedPlatformPermissionKey('platform.orders.manage')).toBe(true);
+    expect(isRecognizedPlatformPermissionKey('platform.payments.manage')).toBe(true);
+    expect(isRecognizedPlatformPermissionKey('platform.coupons.manage')).toBe(true);
+    expect(isRecognizedPlatformPermissionKey('platform.security.manage')).toBe(true);
   });
 
   it.each([

@@ -8,6 +8,7 @@ import { AuthService } from './auth.service.js';
 import type { AuthTokenService } from './auth-token.service.js';
 import type { CsrfService } from './csrf.service.js';
 import type { LoginUserDto } from './dto/login-user.dto.js';
+import type { PlatformAuthorizationService } from '../../common/auth/platform-authorization.service.js';
 import type { RegisterUserDto } from './dto/register-user.dto.js';
 import type { PasswordHasher } from './password-hasher.js';
 import type { SessionService } from './session.service.js';
@@ -69,6 +70,7 @@ interface Harness {
   issueAccess: ReturnType<typeof vi.fn>;
   deriveCsrf: ReturnType<typeof vi.fn>;
   sendVerificationEmail: ReturnType<typeof vi.fn>;
+  sendWelcomeEmail: ReturnType<typeof vi.fn>;
 }
 
 function createHarness(options: { cookieMode?: boolean; lockedUser?: User | null } = {}): Harness {
@@ -116,6 +118,7 @@ function createHarness(options: { cookieMode?: boolean; lockedUser?: User | null
   const issueAccess = vi.fn().mockResolvedValue({ token: 'access-token', expiresIn: 900 });
   const deriveCsrf = vi.fn().mockReturnValue('csrf-token');
   const sendVerificationEmail = vi.fn().mockResolvedValue(undefined);
+  const sendWelcomeEmail = vi.fn().mockResolvedValue(undefined);
 
   const prisma = {
     $transaction: transaction,
@@ -139,7 +142,11 @@ function createHarness(options: { cookieMode?: boolean; lockedUser?: User | null
   const csrfService = { derive: deriveCsrf } as unknown as CsrfService;
   const emailService = {
     sendEmailVerification: sendVerificationEmail,
+    sendWelcomeEmail: sendWelcomeEmail,
   } as unknown as EmailService;
+  const platformAuthorizationService = {
+    listPermissions: vi.fn().mockResolvedValue([]),
+  } as unknown as PlatformAuthorizationService;
   const configService = {
     getOrThrow: vi.fn((key: string) =>
       key === 'auth' ? { refreshCookie: { enabled: options.cookieMode ?? true } } : undefined,
@@ -155,6 +162,7 @@ function createHarness(options: { cookieMode?: boolean; lockedUser?: User | null
       accessTokenService,
       csrfService,
       emailService,
+      platformAuthorizationService,
       configService,
     ),
     userCreate,
@@ -175,6 +183,7 @@ function createHarness(options: { cookieMode?: boolean; lockedUser?: User | null
     issueAccess,
     deriveCsrf,
     sendVerificationEmail,
+    sendWelcomeEmail,
   };
 }
 
@@ -196,8 +205,16 @@ describe('AuthService.register', () => {
       email: 'buyer@example.com',
       token: 'verification-token',
     });
+    expect(harness.sendWelcomeEmail).toHaveBeenCalledWith({
+      userId: 'user-id',
+      email: 'buyer@example.com',
+      firstName: 'Alice',
+    });
     expect(harness.transaction.mock.invocationCallOrder[0]).toBeLessThan(
       harness.sendVerificationEmail.mock.invocationCallOrder[0],
+    );
+    expect(harness.sendVerificationEmail.mock.invocationCallOrder[0]).toBeLessThan(
+      harness.sendWelcomeEmail.mock.invocationCallOrder[0],
     );
   });
 

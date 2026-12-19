@@ -29,4 +29,10 @@ export class UserProfileDto {
 
   @ApiProperty({ example: '2026-11-26T20:00:00.000Z' })
   createdAt!: Date;
+
+  @ApiProperty({
+    example: ['platform.admin.view'],
+    description: 'Platform permission keys granted to the user. Empty array when none.',
+  })
+  permissions!: string[];
 }

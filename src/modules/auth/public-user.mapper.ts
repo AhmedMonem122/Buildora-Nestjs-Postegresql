@@ -4,7 +4,9 @@ import type { PublicUserDto } from './dto/public-user.dto.js';
 type PublicUserSource = Pick<
   User,
   'id' | 'email' | 'firstName' | 'lastName' | 'status' | 'emailVerifiedAt' | 'createdAt'
->;
+> & {
+  permissions: string[];
+};
 
 export function toPublicUser(user: PublicUserSource): PublicUserDto {
   return {
@@ -15,5 +17,6 @@ export function toPublicUser(user: PublicUserSource): PublicUserDto {
     status: user.status,
     emailVerifiedAt: user.emailVerifiedAt,
     createdAt: user.createdAt,
+    permissions: user.permissions,
   };
 }

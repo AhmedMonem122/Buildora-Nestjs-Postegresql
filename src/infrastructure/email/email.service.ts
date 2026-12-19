@@ -15,6 +15,7 @@ import {
   PASSWORD_RESET_TAG,
 } from './templates/password-reset.js';
 import { buildNotificationTemplate } from './templates/notification.js';
+import { buildWelcomeTemplate, buildWelcomeUrl, WELCOME_EMAIL_TAG } from './templates/welcome.js';
 
 export interface SendEmailVerificationInput {
   userId: string;
@@ -33,6 +34,12 @@ export interface SendNotificationInput {
   email: string;
   title: string;
   body?: string;
+}
+
+export interface SendWelcomeEmailInput {
+  userId: string;
+  email: string;
+  firstName: string;
 }
 
 /**
@@ -102,6 +109,24 @@ export class EmailService {
       await this.provider.send(message);
     } catch (error) {
       this.logDeliveryFailure(error, input.userId, 'notification');
+    }
+  }
+
+  async sendWelcomeEmail(input: SendWelcomeEmailInput): Promise<void> {
+    const welcomeUrl = buildWelcomeUrl(this.config.webAppUrl);
+    const template = buildWelcomeTemplate(input.firstName, welcomeUrl);
+    const message: EmailMessage = {
+      to: { email: input.email },
+      subject: template.subject,
+      html: template.html,
+      text: template.text,
+      tags: [WELCOME_EMAIL_TAG],
+    };
+
+    try {
+      await this.provider.send(message);
+    } catch (error) {
+      this.logDeliveryFailure(error, input.userId, WELCOME_EMAIL_TAG);
     }
   }
 
