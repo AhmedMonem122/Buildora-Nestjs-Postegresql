@@ -73,6 +73,13 @@ export class AdminController {
     return this.service.removePlatformRole(user.userId, id, roleKey);
   }
 
+  @Get('platform-roles')
+  @RequirePlatformPermission('platform.users.manage')
+  @ApiOperation({ summary: 'List platform roles and their permissions' })
+  async platformRoles(): Promise<unknown> {
+    return this.service.listPlatformRoles();
+  }
+
   @Post('users/:id/convert-to-vendor')
   @RequirePlatformPermission('platform.vendors.manage')
   @ApiOperation({ summary: 'Convert a customer account to a vendor (admin onboarding)' })

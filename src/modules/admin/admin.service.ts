@@ -56,8 +56,36 @@ export class AdminService {
 
   async listUsers(): Promise<unknown> {
     return this.prisma.user.findMany({
-      select: { id: true, email: true, firstName: true, lastName: true, status: true, createdAt: true },
+      select: {
+        id: true,
+        email: true,
+        firstName: true,
+        lastName: true,
+        status: true,
+        createdAt: true,
+        platformRoles: {
+          select: { platformRole: { select: { key: true, name: true } } },
+        },
+      },
       orderBy: { createdAt: 'desc' },
+    });
+  }
+
+  async listPlatformRoles(): Promise<unknown> {
+    return this.prisma.platformRole.findMany({
+      orderBy: { key: 'asc' },
+      select: {
+        id: true,
+        key: true,
+        name: true,
+        description: true,
+        isSystem: true,
+        permissions: {
+          select: {
+            platformPermission: { select: { key: true, description: true } },
+          },
+        },
+      },
     });
   }
 
@@ -208,6 +236,7 @@ export class AdminService {
 
     return deleted;
   }
+
 
   async convertToVendor(actorUserId: string, targetUserId: string): Promise<unknown> {
     if (actorUserId === targetUserId) {

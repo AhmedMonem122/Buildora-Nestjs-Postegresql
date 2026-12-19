@@ -119,4 +119,46 @@ describe('AdminService sensitive data', () => {
     const result = await service.listUsers();
     assertNoSensitive(result);
   });
+
+  it('listUsers includes assigned platform role keys in the select', async () => {
+    const { prisma } = buildPrisma();
+    const service = new AdminService(prisma);
+    await service.listUsers();
+    const call = (prisma as any).user.findMany.mock.calls[0][0];
+    expect(call.select.platformRoles).toEqual({
+      select: { platformRole: { select: { key: true, name: true } } },
+    });
+  });
+});
+
+describe('AdminService platform roles', () => {
+  it('listPlatformRoles returns roles with permission keys', async () => {
+    const roles = [
+      {
+        id: 'role-1',
+        key: 'SUPER_ADMIN',
+        name: 'Super Administrator',
+        description: 'Highest role',
+        isSystem: true,
+        permissions: [{ platformPermission: { key: 'platform.users.manage', description: 'Manage users' } }],
+      },
+    ];
+    const { prisma } = buildPrisma();
+    (prisma as any).platformRole.findMany.mockResolvedValue(roles);
+    const service = new AdminService(prisma);
+
+    const result = await service.listPlatformRoles();
+
+    expect((prisma as any).platformRole.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        orderBy: { key: 'asc' },
+        select: expect.objectContaining({
+          permissions: {
+            select: { platformPermission: { select: { key: true, description: true } } },
+          },
+        }),
+      }),
+    );
+    expect(result).toEqual(roles);
+  });
 });
