@@ -10,6 +10,7 @@ import { PrismaService } from '../../infrastructure/database/prisma.service.js';
 import type { CreateProductDto } from './dto/create-product.dto.js';
 import type { UpdateProductDto } from './dto/update-product.dto.js';
 import type { ProductResponseDto } from './dto/product-response.dto.js';
+import type { PublicOfferDto, PublicProductDto } from './dto/public-product.dto.js';
 
 interface ProductRow {
   id: string;
@@ -19,6 +20,77 @@ interface ProductRow {
   createdAt: Date;
   updatedAt: Date;
   additionalCategories: { categoryId: string }[];
+}
+
+interface PublishedListingRow {
+  id: string;
+  vendorId: string;
+  variantId: string;
+  price: unknown;
+  currency: string;
+  vendor: { name: string; slug: string };
+  inventory: { quantity: number; reserved: number } | null;
+}
+
+interface PublishedProductRow {
+  id: string;
+  name: string;
+  primaryCategoryId: string;
+  status: string;
+  createdAt: Date;
+  updatedAt: Date;
+  additionalCategories: { categoryId: string }[];
+  variants: { id: string; isDefault: boolean; listings: PublishedListingRow[] }[];
+}
+
+const PUBLIC_PRODUCT_INCLUDE = {
+  additionalCategories: true,
+  variants: {
+    where: { status: 'ACTIVE' },
+    orderBy: [{ isDefault: 'desc' }, { createdAt: 'asc' }],
+    include: {
+      listings: {
+        where: { status: 'ACTIVE', vendor: { status: 'ACTIVE' } },
+        orderBy: [{ price: 'asc' }, { id: 'asc' }],
+        include: {
+          vendor: { select: { name: true, slug: true } },
+          inventory: { select: { quantity: true, reserved: true } },
+        },
+      },
+    },
+  },
+} satisfies Prisma.ProductInclude;
+
+function toPublicProduct(row: PublishedProductRow): PublicProductDto {
+  const offers: PublicOfferDto[] = [];
+  for (const variant of row.variants ?? []) {
+    for (const listing of variant.listings ?? []) {
+      const available = Math.max(0, (listing.inventory?.quantity ?? 0) - (listing.inventory?.reserved ?? 0));
+      offers.push({
+        id: listing.id,
+        vendorId: listing.vendorId,
+        vendorName: listing.vendor.name,
+        vendorSlug: listing.vendor.slug,
+        variantId: listing.variantId,
+        price: Number(listing.price),
+        currency: listing.currency,
+        inStock: available > 0,
+        availableQuantity: available,
+      });
+    }
+  }
+
+  return {
+    id: row.id,
+    name: row.name,
+    primaryCategoryId: row.primaryCategoryId,
+    additionalCategoryIds: (row.additionalCategories ?? []).map((entry) => entry.categoryId).sort(),
+    status: 'PUBLISHED',
+    offers,
+    variants: (row.variants ?? []).map((v) => ({ id: v.id, isDefault: v.isDefault })),
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
 }
 
 function toResponse(row: ProductRow): ProductResponseDto {
@@ -93,6 +165,30 @@ export class ProductService {
     });
 
     return rows.map((row) => toResponse(row as unknown as ProductRow));
+  }
+
+  /** Published products with active offers from active vendors, for public browsing. */
+  async findPublished(): Promise<PublicProductDto[]> {
+    const rows = await this.prisma.product.findMany({
+      where: { status: 'PUBLISHED' },
+      orderBy: [{ name: 'asc' }, { id: 'asc' }],
+      include: PUBLIC_PRODUCT_INCLUDE,
+    });
+
+    return rows.map((row) => toPublicProduct(row as unknown as PublishedProductRow));
+  }
+
+  async findPublishedOne(id: string): Promise<PublicProductDto> {
+    const row = await this.prisma.product.findFirst({
+      where: { id, status: 'PUBLISHED' },
+      include: PUBLIC_PRODUCT_INCLUDE,
+    });
+
+    if (!row) {
+      throw this.notFound();
+    }
+
+    return toPublicProduct(row);
   }
 
   async findOne(id: string): Promise<ProductResponseDto> {

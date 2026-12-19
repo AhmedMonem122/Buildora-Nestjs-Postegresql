@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { CatalogController } from './catalog.controller.js';
 import { PublicCatalogController } from './public-catalog.controller.js';
+import { MarketplaceController } from './marketplace.controller.js';
 import { CatalogService } from './catalog.service.js';
 import { AttributeController } from './attribute.controller.js';
 import { AttributeService } from './attribute.service.js';
@@ -12,7 +13,7 @@ import { PlatformAuthorizationModule } from '../../common/auth/platform-authoriz
 
 @Module({
   imports: [PlatformAuthorizationModule],
-  controllers: [PublicCatalogController, CatalogController, AttributeController, ProductController, ProductVariantController],
+  controllers: [PublicCatalogController, MarketplaceController, CatalogController, AttributeController, ProductController, ProductVariantController],
   providers: [CatalogService, AttributeService, ProductService, ProductVariantService],
   exports: [CatalogService, AttributeService, ProductService, ProductVariantService],
 })

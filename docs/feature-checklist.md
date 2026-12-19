@@ -15,6 +15,9 @@ Dependency-ordered. Statuses are evidence-based (code + unit tests; DB behavior 
 - [x] Products: schema, primary/additional categories, attribute assignment, states (S3)
 - [x] Product variants: variant-defining attributes, default variant, typed values, identity (S4)
 - [x] Vendor listings: vendor offers against variants (S5)
+- [x] Public marketplace read endpoints: `GET /marketplace/products` and
+      `GET /marketplace/products/:id` expose only PUBLISHED products with ACTIVE
+      variants and ACTIVE offers from ACTIVE vendors; draft/archived stay hidden
 - [x] Inventory (S6): per-listing stock quantity/reserved
 
 ## Commerce
