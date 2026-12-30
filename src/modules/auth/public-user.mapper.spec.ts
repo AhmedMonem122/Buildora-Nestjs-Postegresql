@@ -12,6 +12,7 @@ describe('toPublicUser', () => {
       emailVerifiedAt: null,
       createdAt,
       permissions: [],
+      platformRoles: [],
     };
 
     expect(toPublicUser(user)).toEqual({
@@ -23,6 +24,7 @@ describe('toPublicUser', () => {
       emailVerifiedAt: null,
       createdAt,
       permissions: [],
+      platformRoles: [],
     });
   });
 
@@ -38,11 +40,12 @@ describe('toPublicUser', () => {
           emailVerifiedAt: null,
           createdAt: new Date(),
           permissions: [],
+          platformRoles: [],
         }),
       ),
     );
 
     expect(keys.has('passwordHash')).toBe(false);
-    expect(keys.has('platformRoles')).toBe(false);
+    expect(keys.has('platformRoles')).toBe(true);
   });
 });

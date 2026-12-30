@@ -1,6 +1,6 @@
-doctype html
-html
-  body
-    h1= title
-    if body
-      p= body
+extends layout.pug
+
+block content
+  h1(style="margin:0 0 20px;font-size:24px;line-height:32px;")= title
+  if body
+    p(style="margin:0 0 16px;font-size:16px;line-height:24px;white-space:pre-line;")= body

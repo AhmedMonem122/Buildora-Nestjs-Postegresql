@@ -3,6 +3,7 @@ import { ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiTags } from '@nest
 import { Public } from '../../common/decorators/public.decorator.js';
 import { ProductService } from './product.service.js';
 import { PublicProductDto } from './dto/public-product.dto.js';
+import { PublicVendorDto } from './dto/public-vendor.dto.js';
 
 /**
  * Public, read-only marketplace catalog.
@@ -14,6 +15,14 @@ import { PublicProductDto } from './dto/public-product.dto.js';
 @Controller('marketplace')
 export class MarketplaceController {
   constructor(private readonly productService: ProductService) {}
+
+  @Public()
+  @Get('vendors')
+  @ApiOperation({ summary: 'List active vendors with live catalog offers' })
+  @ApiOkResponse({ type: PublicVendorDto, isArray: true })
+  async vendors(): Promise<PublicVendorDto[]> {
+    return this.productService.findActiveVendors();
+  }
 
   @Public()
   @Get('products')

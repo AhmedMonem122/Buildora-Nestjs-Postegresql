@@ -36,12 +36,13 @@ export class UserService {
   ) {}
 
   async getProfile(userId: string): Promise<UserProfileDto> {
-    const [user, permissions] = await Promise.all([
+    const [user, permissions, platformRoles] = await Promise.all([
       this.prisma.user.findUnique({
         where: { id: userId },
         select: PROFILE_FIELDS,
       }),
       this.platformAuthorization.listPermissions(userId),
+      this.platformAuthorization.listRoleKeys(userId),
     ]);
 
     if (!user) {
@@ -50,7 +51,7 @@ export class UserService {
 
     this.assertActive(user.status);
 
-    return toUserProfile({ ...user, permissions });
+    return toUserProfile({ ...user, permissions, platformRoles });
   }
 
   async updateProfile(userId: string, dto: UpdateUserDto): Promise<UserProfileDto> {
@@ -84,16 +85,17 @@ export class UserService {
     }
 
     try {
-      const [updated, permissions] = await Promise.all([
+      const [updated, permissions, platformRoles] = await Promise.all([
         this.prisma.user.update({
           where: { id: userId },
           data,
           select: PROFILE_FIELDS,
         }),
         this.platformAuthorization.listPermissions(userId),
+        this.platformAuthorization.listRoleKeys(userId),
       ]);
 
-      return toUserProfile({ ...updated, permissions });
+      return toUserProfile({ ...updated, permissions, platformRoles });
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
         throw new ConflictException({

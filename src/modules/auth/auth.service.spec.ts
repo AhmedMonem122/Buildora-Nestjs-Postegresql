@@ -146,6 +146,7 @@ function createHarness(options: { cookieMode?: boolean; lockedUser?: User | null
   } as unknown as EmailService;
   const platformAuthorizationService = {
     listPermissions: vi.fn().mockResolvedValue([]),
+    listRoleKeys: vi.fn().mockResolvedValue([]),
   } as unknown as PlatformAuthorizationService;
   const configService = {
     getOrThrow: vi.fn((key: string) =>

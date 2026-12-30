@@ -17,6 +17,7 @@ describe('UserService', () => {
     emailVerifiedAt: null,
     createdAt: new Date('2026-11-26T20:00:00.000Z'),
     permissions: [] as string[],
+    platformRoles: [] as string[],
   };
 
   function buildService(options: { foundUser?: unknown; updatedUser?: unknown; permissions?: string[] } = {}): {
@@ -32,8 +33,9 @@ describe('UserService', () => {
       .fn()
       .mockResolvedValue(options.updatedUser === undefined ? profile : options.updatedUser);
     const listPermissions = vi.fn().mockResolvedValue(options.permissions ?? []);
+    const listRoleKeys = vi.fn().mockResolvedValue([]);
     const prisma = { user: { findUnique, update } } as unknown as PrismaService;
-    const platformAuthorization = { listPermissions } as unknown as PlatformAuthorizationService;
+    const platformAuthorization = { listPermissions, listRoleKeys } as unknown as PlatformAuthorizationService;
 
     return { service: new UserService(prisma, platformAuthorization), findUnique, update, listPermissions };
   }

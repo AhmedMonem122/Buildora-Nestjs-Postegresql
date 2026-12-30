@@ -129,6 +129,28 @@ export class PlatformAuthorizationService {
     }
   }
 
+  /**
+   * Returns every platform role key assigned to the user via the persisted
+   * global platform RBAC chain. Empty array when the user has none.
+   */
+  async listRoleKeys(userId: string): Promise<string[]> {
+    try {
+      const assignments = await this.prisma.userPlatformRole.findMany({
+        where: { userId },
+        select: { platformRole: { select: { key: true } } },
+      });
+
+      const keys = new Set<string>();
+      for (const assignment of assignments) {
+        keys.add(assignment.platformRole.key);
+      }
+
+      return [...keys].sort();
+    } catch (error: unknown) {
+      return this.serviceFailureAsEmpty(error);
+    }
+  }
+
   private serviceFailureAsEmpty(error: unknown): string[] {
     this.serviceFailure(error);
     return [];

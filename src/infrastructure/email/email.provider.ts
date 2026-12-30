@@ -9,6 +9,7 @@ export interface EmailAddress {
 
 export interface EmailMessage {
   to: EmailAddress;
+  replyTo?: EmailAddress;
   subject: string;
   html: string;
   text: string;

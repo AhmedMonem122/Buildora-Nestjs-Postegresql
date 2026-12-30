@@ -16,6 +16,7 @@ import {
 } from './templates/password-reset.js';
 import { buildNotificationTemplate } from './templates/notification.js';
 import { buildWelcomeTemplate, buildWelcomeUrl, WELCOME_EMAIL_TAG } from './templates/welcome.js';
+import { buildContactTemplate, CONTACT_MESSAGE_TAG } from './templates/contact.js';
 
 export interface SendEmailVerificationInput {
   userId: string;
@@ -40,6 +41,13 @@ export interface SendWelcomeEmailInput {
   userId: string;
   email: string;
   firstName: string;
+}
+
+export interface SendContactMessageInput {
+  name: string;
+  email: string;
+  subject?: string;
+  message: string;
 }
 
 /**
@@ -127,6 +135,26 @@ export class EmailService {
       await this.provider.send(message);
     } catch (error) {
       this.logDeliveryFailure(error, input.userId, WELCOME_EMAIL_TAG);
+    }
+  }
+
+  /** Sends a contact-form message to the configured support inbox (reply-to set to the visitor). */
+  async sendContactMessage(input: SendContactMessageInput): Promise<void> {
+    const template = buildContactTemplate(input);
+    const inbox = process.env.CONTACT_INBOX_EMAIL?.trim() || this.config.fromAddress || 'hello@buildora.demo';
+    const message: EmailMessage = {
+      to: { email: inbox, name: this.config.fromName },
+      replyTo: { email: input.email, name: input.name },
+      subject: template.subject,
+      html: template.html,
+      text: template.text,
+      tags: [CONTACT_MESSAGE_TAG],
+    };
+
+    try {
+      await this.provider.send(message);
+    } catch (error) {
+      this.logDeliveryFailure(error, 'contact-form', CONTACT_MESSAGE_TAG);
     }
   }
 

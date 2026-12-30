@@ -11,6 +11,7 @@ import type { CreateProductDto } from './dto/create-product.dto.js';
 import type { UpdateProductDto } from './dto/update-product.dto.js';
 import type { ProductResponseDto } from './dto/product-response.dto.js';
 import type { PublicOfferDto, PublicProductDto } from './dto/public-product.dto.js';
+import type { PublicVendorDto } from './dto/public-vendor.dto.js';
 
 interface ProductRow {
   id: string;
@@ -168,6 +169,44 @@ export class ProductService {
   }
 
   /** Published products with active offers from active vendors, for public browsing. */
+  /** Active vendors that currently have at least one live offer in the public marketplace. */
+  async findActiveVendors(): Promise<PublicVendorDto[]> {
+    const vendors = await this.prisma.vendor.findMany({
+      where: {
+        status: 'ACTIVE',
+        listings: {
+          some: {
+            status: 'ACTIVE',
+            variant: { status: 'ACTIVE', product: { status: 'PUBLISHED' } },
+          },
+        },
+      },
+      orderBy: { name: 'asc' },
+      select: {
+        id: true,
+        name: true,
+        slug: true,
+        description: true,
+        listings: {
+          where: {
+            status: 'ACTIVE',
+            variant: { status: 'ACTIVE', product: { status: 'PUBLISHED' } },
+          },
+          select: { variant: { select: { productId: true } } },
+        },
+      },
+    });
+
+    return vendors.map((vendor) => ({
+      id: vendor.id,
+      name: vendor.name,
+      slug: vendor.slug,
+      description: vendor.description,
+      offerCount: vendor.listings.length,
+      productCount: new Set(vendor.listings.map((listing) => listing.variant.productId)).size,
+    }));
+  }
+
   async findPublished(): Promise<PublicProductDto[]> {
     const rows = await this.prisma.product.findMany({
       where: { status: 'PUBLISHED' },

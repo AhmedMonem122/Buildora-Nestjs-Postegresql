@@ -33,6 +33,7 @@ import { ReviewsModule } from './modules/reviews/reviews.module.js';
 import { CouponsModule } from './modules/coupons/coupons.module.js';
 import { PaymentsModule } from './modules/payments/payments.module.js';
 import { AdminModule } from './modules/admin/admin.module.js';
+import { ContactModule } from './modules/contact/contact.module.js';
 
 const nodeEnvironment = process.env.NODE_ENV ?? 'development';
 
@@ -71,6 +72,7 @@ const nodeEnvironment = process.env.NODE_ENV ?? 'development';
     CouponsModule,
     PaymentsModule,
     AdminModule,
+    ContactModule,
   ],
   providers: [
     RateLimitService,

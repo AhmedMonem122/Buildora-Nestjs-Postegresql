@@ -7,6 +7,7 @@ import {
 } from '../../generated/prisma/client.js';
 import { PrismaService } from '../../infrastructure/database/prisma.service.js';
 import type { CreateVendorDto } from './dto/create-vendor.dto.js';
+import type { VendorMembershipSummaryDto } from './dto/vendor-membership-summary.dto.js';
 import type { VendorResponseDto } from './dto/vendor-response.dto.js';
 import { toVendorResponse, VENDOR_RESPONSE_FIELDS } from './vendor-response.mapper.js';
 import { isVendorSlugConflict } from './vendor-slug-conflict.js';
@@ -21,6 +22,29 @@ interface LockedCreator {
 @Injectable()
 export class VendorsService {
   constructor(private readonly prisma: PrismaService) {}
+
+  /** Vendors where the authenticated user holds an ACTIVE membership. */
+  async listMine(userId: string): Promise<VendorMembershipSummaryDto[]> {
+    const memberships = await this.prisma.vendorMember.findMany({
+      where: { userId, status: VendorMemberStatus.ACTIVE },
+      orderBy: { joinedAt: 'asc' },
+      select: {
+        vendor: {
+          select: { id: true, name: true, slug: true, description: true, status: true },
+        },
+        roles: {
+          select: {
+            vendorRole: { select: { key: true, name: true, isOwner: true } },
+          },
+        },
+      },
+    });
+
+    return memberships.map((membership) => ({
+      ...membership.vendor,
+      roles: membership.roles.map((assignment) => assignment.vendorRole),
+    }));
+  }
 
   async create(userId: string, dto: CreateVendorDto): Promise<VendorResponseDto> {
     for (const slug of buildVendorSlugCandidates(dto.name)) {

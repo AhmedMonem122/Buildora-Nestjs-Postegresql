@@ -1,10 +1,11 @@
-import { Body, Controller, HttpCode, HttpStatus, Post } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, HttpStatus, Post } from '@nestjs/common';
 import {
   ApiBadRequestResponse,
   ApiBearerAuth,
   ApiConflictResponse,
   ApiCreatedResponse,
   ApiForbiddenResponse,
+  ApiOkResponse,
   ApiOperation,
   ApiTags,
   ApiUnauthorizedResponse,
@@ -17,6 +18,7 @@ import {
   RateLimitTargets,
 } from '../../common/rate-limit/rate-limit.decorator.js';
 import { CreateVendorDto } from './dto/create-vendor.dto.js';
+import { VendorMembershipSummaryDto } from './dto/vendor-membership-summary.dto.js';
 import { VendorResponseDto } from './dto/vendor-response.dto.js';
 import { VendorsService } from './vendors.service.js';
 
@@ -25,6 +27,18 @@ import { VendorsService } from './vendors.service.js';
 @Controller('vendors')
 export class VendorsController {
   constructor(private readonly vendorsService: VendorsService) {}
+
+  @Get('mine')
+  @ApiOperation({
+    summary: 'List vendors the authenticated user is an active member of',
+    description:
+      'Returns every vendor organization with an ACTIVE membership for the caller, including their vendor role keys.',
+  })
+  @ApiOkResponse({ type: VendorMembershipSummaryDto, isArray: true })
+  @ApiUnauthorizedResponse({ description: 'The access token or session is invalid.' })
+  async mine(@CurrentUser() user: AuthenticatedUser): Promise<VendorMembershipSummaryDto[]> {
+    return this.vendorsService.listMine(user.userId);
+  }
 
   @RateLimitTargets(VENDOR_CREATE_RATE_LIMITS)
   @FailClosedRateLimit()

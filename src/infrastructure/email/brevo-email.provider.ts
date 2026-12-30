@@ -65,6 +65,7 @@ export class BrevoEmailProvider implements EmailProvider {
           body: JSON.stringify({
             sender: { email: this.config.fromAddress, name: this.config.fromName },
             to: [message.to],
+            ...(message.replyTo ? { replyTo: message.replyTo } : {}),
             subject: message.subject,
             htmlContent: message.html,
             textContent: message.text,

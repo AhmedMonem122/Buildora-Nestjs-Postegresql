@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { PrismaClient } from '../src/generated/prisma/client.js';
+import { seedDemo } from './seed-demo.js';
 
 const connectionString = process.env.DIRECT_URL ?? process.env.DATABASE_URL;
 if (!connectionString) throw new Error('DATABASE_URL required');
@@ -74,6 +75,8 @@ async function main() {
   console.log(
     `Seeded ${permissions.length} platform permissions and SUPER_ADMIN role with all permissions assigned.`,
   );
+
+  await seedDemo(prisma, superAdminRole.id);
 }
 
 main()

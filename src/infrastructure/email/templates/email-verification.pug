@@ -1,0 +1,11 @@
+extends layout.pug
+
+block content
+  h1(style="margin:0 0 20px;font-size:24px;line-height:32px;") Verify your Buildora email address
+  p(style="margin:0 0 16px;font-size:16px;line-height:24px;") Welcome to Buildora. Please confirm this email address to finish setting up your account.
+  p(style="margin:0 0 24px;font-size:16px;line-height:24px;")
+    a(href=url style="display:inline-block;padding:12px 20px;background:#0f6f54;color:#ffffff;text-decoration:none;border-radius:6px;font-weight:600;") Verify email address
+  p(style="margin:0 0 8px;font-size:14px;line-height:22px;color:#52606d;") If the button does not work, copy and paste this link into your browser:
+  p(style="margin:0 0 24px;font-size:14px;line-height:22px;word-break:break-all;")
+    a(href=url style="color:#0f6f54;")= url
+  p(style="margin:0;font-size:14px;line-height:22px;color:#52606d;") This link expires in 24 hours and can be used once. If you did not create a Buildora account, you can ignore this message.

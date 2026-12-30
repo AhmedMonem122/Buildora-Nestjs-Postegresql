@@ -1,10 +1,4 @@
-import pug from 'pug';
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-import path from 'node:path';
-
-const templatePath = path.join(path.dirname(fileURLToPath(import.meta.url)), 'notification.pug');
-const compiled = pug.compile(readFileSync(templatePath, 'utf8'));
+import { renderPugTemplate } from './template-loader.js';
 
 export interface NotificationTemplate {
   subject: string;
@@ -13,7 +7,7 @@ export interface NotificationTemplate {
 }
 
 export function buildNotificationTemplate(title: string, body?: string): NotificationTemplate {
-  const html = compiled({ title, body });
+  const html = renderPugTemplate('notification.pug', { subject: title, title, body });
   const text = body ? `${title}\n\n${body}` : title;
   return { subject: title, html, text };
 }

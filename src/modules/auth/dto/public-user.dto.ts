@@ -29,4 +29,10 @@ export class PublicUserDto {
     description: 'Platform permission keys granted to the user. Empty array when none.',
   })
   permissions!: string[];
+
+  @ApiProperty({
+    example: ['SUPER_ADMIN'],
+    description: 'Platform role keys assigned to the user. Empty array when none.',
+  })
+  platformRoles!: string[];
 }

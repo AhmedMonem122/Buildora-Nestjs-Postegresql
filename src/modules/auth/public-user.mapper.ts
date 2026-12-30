@@ -6,6 +6,7 @@ type PublicUserSource = Pick<
   'id' | 'email' | 'firstName' | 'lastName' | 'status' | 'emailVerifiedAt' | 'createdAt'
 > & {
   permissions: string[];
+  platformRoles: string[];
 };
 
 export function toPublicUser(user: PublicUserSource): PublicUserDto {
@@ -18,5 +19,6 @@ export function toPublicUser(user: PublicUserSource): PublicUserDto {
     emailVerifiedAt: user.emailVerifiedAt,
     createdAt: user.createdAt,
     permissions: user.permissions,
+    platformRoles: user.platformRoles,
   };
 }

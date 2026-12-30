@@ -334,6 +334,23 @@ npm run prisma:migrate:deploy
 Run this as an explicit deployment step (CI job or local command against Neon), **not**
 from a Vercel request handler. Serverless instances must not race to migrate.
 
+### Demo data
+
+`prisma/seed.ts` seeds platform RBAC and then calls `seedDemo` (`prisma/seed-demo.ts`),
+an idempotent dataset with deterministic UUIDv7-shaped ids: 10 root / 24 child categories,
+6 attributes with 40 options, 4 verified ACTIVE vendors with shipping rates, 26 published
+products (34 variants, 40 vendor listings), two coupons (`WELCOME10`, `SAVE15`), two orders
+(one CONFIRMED with vendor orders, paid mock payment, shipments and reviews; one PENDING),
+notifications, a conversation with messages, and an RFQ with a quote.
+
+```bash
+npm run prisma:seed
+```
+
+Demo accounts (password `BuildoraDemo!2026`): `admin@buildora.demo` (SUPER_ADMIN),
+`customer@buildora.demo`, `vendor@buildora.demo`, `vendor2@buildora.demo`,
+`vendor3@buildora.demo`, `vendor4@buildora.demo`.
+
 ### Conventions
 
 - UUID primary keys.
@@ -514,10 +531,12 @@ single function at the rewritten path, which makes NestJS return 404 for the rea
 
 ### Pug email templates on Vercel
 
-Email templates live in `src/modules/email/templates/*.pug`. When the email module
-lands, the templates are read at runtime, so the deployment must include them (for example
-with `includeFiles` on the function) and `nest build` copies them into `dist` for local
-runs. The email module compiles each template once and caches it in memory.
+Email templates live in `src/infrastructure/email/templates/*.pug` (a shared
+`layout.pug` plus `email-verification`, `password-reset`, `welcome`, `notification`, and
+`contact`). `nest-cli.json` copies every `**/*.pug` asset into `dist`, and
+`template-loader.ts` compiles them with `pug.compileFile` relative to the compiled module,
+so the same relative path works locally, in tests, and in the Vercel serverless bundle.
+Templates are cached in memory in production.
 
 ### Free-tier notes
 
@@ -566,7 +585,7 @@ runs. The email module compiles each template once and caches it in memory.
 | 4 | RBAC and tenant isolation | Complete |
 | 5 | Users, vendors, catalog, inventory, cart, orders, payments, shipping | Complete (payouts are simulated records only; no payout API) |
 | 6 | Notifications, messaging, reviews, admin, analytics, RFQ, coupons, jobs | Complete |
-| 7 | Full test suite, CI, deployment hardening | Unit suite complete (690 tests); PostgreSQL integration tests and CI still open |
+| 7 | Full test suite, CI, deployment hardening | Unit suite complete (748 tests); PostgreSQL integration tests and CI still open |
 
 Features are never marked complete until they are implemented and covered by tests.
 Payment initiation and order cancellation are coordinated durably: a database row lock

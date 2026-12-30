@@ -1,0 +1,17 @@
+extends layout.pug
+
+block content
+  h1(style="margin:0 0 20px;font-size:24px;line-height:32px;") New contact message
+  p(style="margin:0 0 16px;font-size:16px;line-height:24px;") You received a new message from the Buildora contact form.
+  table(role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 16px;font-size:14px;line-height:22px;")
+    tr
+      td(style="padding:4px 0;color:#52606d;width:90px;") Name
+      td(style="padding:4px 0;font-weight:600;")= name
+    tr
+      td(style="padding:4px 0;color:#52606d;") Email
+      td(style="padding:4px 0;font-weight:600;")= email
+    if topic
+      tr
+        td(style="padding:4px 0;color:#52606d;") Subject
+        td(style="padding:4px 0;font-weight:600;")= topic
+  div(style="margin:0;padding:16px;border-radius:8px;background:#f4f6f8;font-size:15px;line-height:24px;white-space:pre-line;")= message

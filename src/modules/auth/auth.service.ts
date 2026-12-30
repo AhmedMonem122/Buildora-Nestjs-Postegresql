@@ -268,8 +268,11 @@ export class AuthService {
   }
 
   private async toPublicUserWithPermissions(user: User): Promise<PublicUserDto> {
-    const permissions = await this.platformAuthorizationService.listPermissions(user.id);
-    return toPublicUser({ ...user, permissions });
+    const [permissions, platformRoles] = await Promise.all([
+      this.platformAuthorizationService.listPermissions(user.id),
+      this.platformAuthorizationService.listRoleKeys(user.id),
+    ]);
+    return toPublicUser({ ...user, permissions, platformRoles });
   }
 
   private invalidCredentials(): UnauthorizedException {

@@ -9,10 +9,14 @@ const payload = { id: 'n1', title: 'Hello' };
 
 const hoisted = vi.hoisted(() => ({
   mockChannel: {
+    httpSend: vi.fn().mockResolvedValue({ success: true }),
     send: vi.fn().mockResolvedValue(undefined),
   },
   mockClient: {
-    channel: vi.fn().mockReturnValue(undefined as unknown as { send: ReturnType<typeof vi.fn> }),
+    channel: vi.fn().mockReturnValue(undefined as unknown as {
+      httpSend: ReturnType<typeof vi.fn>;
+      send: ReturnType<typeof vi.fn>;
+    }),
     removeChannel: vi.fn(),
   },
 }));
@@ -40,6 +44,7 @@ describe('RealtimeService', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     hoisted.mockClient.channel.mockReturnValue(hoisted.mockChannel);
+    hoisted.mockChannel.httpSend.mockResolvedValue({ success: true });
     setEnv(undefined, undefined);
   });
 
@@ -50,7 +55,7 @@ describe('RealtimeService', () => {
     expect(createClient).not.toHaveBeenCalled();
   });
 
-  it('publish sends a broadcast message when a client is configured', async () => {
+  it('publish broadcasts over the REST endpoint when a client is configured', async () => {
     setEnv('https://example.supabase.co', 'service-role-key');
     const service = new RealtimeService();
 
@@ -61,20 +66,17 @@ describe('RealtimeService', () => {
       'service-role-key',
     );
     expect(hoisted.mockClient.channel).toHaveBeenCalledWith(channel);
-    expect(hoisted.mockChannel.send).toHaveBeenCalledWith({
-      type: 'broadcast',
-      event,
-      payload,
-    });
+    expect(hoisted.mockChannel.httpSend).toHaveBeenCalledWith(event, payload);
     expect(hoisted.mockClient.removeChannel).toHaveBeenCalledWith(hoisted.mockChannel);
   });
 
   it('publish swallows client errors (best-effort, never throws)', async () => {
-    hoisted.mockChannel.send.mockRejectedValueOnce(new Error('broadcast failed'));
+    hoisted.mockChannel.httpSend.mockRejectedValueOnce(new Error('broadcast failed'));
     setEnv('https://example.supabase.co', 'service-role-key');
     const service = new RealtimeService();
 
     await expect(service.publish(channel, event, payload)).resolves.toBeUndefined();
+    expect(hoisted.mockClient.removeChannel).toHaveBeenCalledWith(hoisted.mockChannel);
   });
 
   it('notifyUser delegates to publish with a user-scoped channel', async () => {
@@ -84,10 +86,6 @@ describe('RealtimeService', () => {
     await service.notifyUser(userId, event, payload);
 
     expect(hoisted.mockClient.channel).toHaveBeenCalledWith(`user:${userId}`);
-    expect(hoisted.mockChannel.send).toHaveBeenCalledWith({
-      type: 'broadcast',
-      event,
-      payload,
-    });
+    expect(hoisted.mockChannel.httpSend).toHaveBeenCalledWith(event, payload);
   });
 });
