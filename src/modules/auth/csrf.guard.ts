@@ -45,6 +45,14 @@ export class CsrfGuard implements CanActivate {
       return true;
     }
 
+    // A request without a refresh credential has nothing to protect: let the
+    // refresh service return its uniform INVALID_REFRESH_TOKEN response.
+    const rawToken = extractRefreshToken(request, this.auth.refreshCookie.name);
+
+    if (!rawToken) {
+      return true;
+    }
+
     if (!this.isTrustedOrigin(request)) {
       throw this.csrfFailure();
     }
@@ -53,13 +61,6 @@ export class CsrfGuard implements CanActivate {
 
     if (typeof presented !== 'string' || presented.length === 0) {
       throw this.csrfFailure();
-    }
-
-    const rawToken = extractRefreshToken(request, this.auth.refreshCookie.name);
-
-    if (!rawToken) {
-      // The refresh service owns the uniform missing-token response.
-      return true;
     }
 
     const persisted = await this.prisma.sessionToken.findUnique({
