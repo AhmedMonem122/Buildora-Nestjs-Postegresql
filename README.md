@@ -533,10 +533,12 @@ single function at the rewritten path, which makes NestJS return 404 for the rea
 
 Email templates live in `src/infrastructure/email/templates/*.pug` (a shared
 `layout.pug` plus `email-verification`, `password-reset`, `welcome`, `notification`, and
-`contact`). `nest-cli.json` copies every `**/*.pug` asset into `dist`, and
-`template-loader.ts` compiles them with `pug.compileFile` relative to the compiled module,
-so the same relative path works locally, in tests, and in the Vercel serverless bundle.
-Templates are cached in memory in production.
+`contact`). `nest-cli.json` copies every `**/*.pug` asset into `dist` for local runs, and
+`scripts/copy-email-templates.mjs` (run by `prebuild`) mirrors them into `views/email`,
+which the Vercel NestJS preset always bundles — its file tracer cannot follow Pug's
+runtime `fs` lookup. `template-loader.ts` resolves the first directory containing
+`layout.pug` (`views/email` → module directory → repo `views/email`), compiles with
+`pug.compileFile`, and caches templates in memory in production.
 
 ### Free-tier notes
 

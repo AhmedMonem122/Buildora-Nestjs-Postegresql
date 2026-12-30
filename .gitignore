@@ -12,6 +12,9 @@
 # Swagger UI assets copied from node_modules by the build
 /views/swagger-ui
 
+# Email templates copied from src by the build (bundled by the Vercel NestJS preset)
+/views/email
+
 # Logs
 logs
 *.log
