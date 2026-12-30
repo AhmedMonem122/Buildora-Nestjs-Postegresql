@@ -418,40 +418,45 @@ Cursor pagination is preferred for high-volume feeds such as notifications and m
 
 ## Security
 
-Implemented in the foundation:
+Implemented across the codebase:
 
-- Helmet security headers, including CSP tuned for Swagger UI.
-- Configurable CORS allow-list; credentials enabled only for known origins.
-- Deny-by-default posture prepared via `@Public()`.
-- Global input validation with unknown-field rejection.
-- Structured logging with redaction of authorization headers, cookies, passwords, and tokens.
-- Safe error responses; stack traces and database internals are never returned.
-- Prisma parameterized queries (SQL injection protection).
-- Request body size limits.
-- Rate limiting with an in-house fixed-window guard (no dependency on the CommonJS
-  `@nestjs/throttler`, which cannot be loaded by ESM-only serverless runtimes). Every response
-  carries `RateLimit-Limit`, `RateLimit-Remaining`, and `RateLimit-Reset`; throttled requests
-  receive `429 TOO_MANY_REQUESTS` with a `Retry-After` header. Routes can override the global
-  budget with `@RateLimit()` or opt out with `@SkipRateLimit()`.
+- **Headers:** Helmet with a tuned CSP (Swagger UI compatible), `X-Frame-Options: DENY`
+  and `frame-ancestors 'none'`, HSTS with `includeSubDomains; preload` (2 years),
+  `Cross-Origin-Opener-Policy`/`Cross-Origin-Resource-Policy: same-origin`,
+  `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`, `X-Powered-By`
+  disabled.
+- **Caching:** authenticated and credential-bearing responses (`Authorization` header,
+  `/auth/*`, `/contact`) send `Cache-Control: no-store` and `Pragma: no-cache`.
+- **CORS:** explicit origin allow-list with credentials only for known origins.
+- **Authorization:** deny-by-default JWT guard with `@Public()` opt-out, platform RBAC
+  and vendor-scoped membership checks (tenant isolation) enforced server-side.
+- **Input validation:** global `ValidationPipe` with `whitelist` and
+  `forbidNonWhitelisted`; body size limits; DTOs documented in Swagger.
+- **Authentication:** Argon2id password hashing, short-lived JWT access tokens, rotating
+  refresh tokens stored only as SHA-256 hashes with reuse detection, HttpOnly/Secure/
+  SameSite=Strict refresh cookie scoped to `/api/v1/auth`, CSRF double-submit bound to
+  the session with trusted Origin/Referer checks, session revocation, email verification
+  and password reset tokens hashed at rest.
+- **Storage uploads:** private Supabase bucket, per-user path prefix with traversal
+  protection, short-lived signed URLs (60–3600s), MIME allow-list, 10 MB limit enforced
+  by Multer before buffering, and magic-byte signature checks so HTML/SVG payloads
+  cannot masquerade as images or PDFs.
+- **Payments:** Stripe webhook raw-body signature verification (constant-time compare)
+  and idempotent event persistence; mock provider for local development.
+- **Logging/errors:** structured logs with redaction of authorization headers, cookies,
+  passwords, and tokens; safe error envelope with request ids, no stack traces.
+- **Data:** Prisma parameterized queries only (no `$queryRawUnsafe`/`$executeRawUnsafe`);
+  secrets validated at boot (min 32 chars for JWT/CSRF/rate-limit secrets).
+- **Rate limiting:** in-house fixed-window guard with `RateLimit-*` headers, `429` +
+  `Retry-After`, per-route overrides (`@RateLimit()`), fail-closed option, and a
+  PostgreSQL-backed store for distributed deployments.
+- **Dependencies:** `npm audit --omit=dev` is clean for runtime packages; remaining
+  advisories are dev/CLI-only (`prisma` config, `mysql2` unused, `minimatch`) and require
+  a Prisma 8 major upgrade.
 
-Planned and tracked for later stages:
-
-- Argon2id password hashing.
-- Short-lived JWT access tokens and rotating, hashed refresh tokens with reuse detection.
-- Session revocation (single device and all devices).
-- Email verification and password reset tokens hashed at rest.
-- RBAC for platform and vendor roles.
-- Tenant isolation with composite foreign keys and authorization checks.
-- Stripe webhook signature verification and idempotent event persistence.
-- Private Supabase Storage buckets with signed URLs and upload validation.
-- Audit trails for privileged actions.
-
-> **Rate limiting on Vercel:** the limiter keeps counters in process memory, so limits are
-> per function instance. This is acceptable for the MVP but is **not** a distributed rate
-> limiter. Production hardening should use Vercel WAF or a shared store (for example
-> Upstash Redis). The guard is dependency-free on purpose: `@nestjs/throttler@6` ships
-> CommonJS and calls `require()` on the ESM-only `@nestjs/common`, which crashes the
-> Vercel runtime with `ERR_REQUIRE_ESM`.
+> **Rate limiting on Vercel:** the default store keeps counters in process memory, so
+> limits are per function instance. Set `AUTH_RATE_LIMIT_STORE=postgres` (with
+> `AUTH_RATE_LIMIT_HASH_SECRET`) for a shared, distributed limiter.
 
 ---
 

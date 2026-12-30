@@ -2,7 +2,7 @@ import { BadRequestException, RequestMethod, ValidationPipe } from '@nestjs/comm
 import { ConfigService } from '@nestjs/config';
 import type { ValidationError } from 'class-validator';
 import type { NestExpressApplication } from '@nestjs/platform-express';
-import type { RequestHandler } from 'express';
+import type { Request, RequestHandler, Response } from 'express';
 import helmet from 'helmet';
 import type { HelmetOptions } from 'helmet';
 import { Logger } from 'nestjs-pino';
@@ -83,13 +83,37 @@ export function configureApplication(
           scriptSrc: ["'self'", "'unsafe-inline'"],
           styleSrc: ["'self'", "'unsafe-inline'", 'https:'],
           connectSrc: ["'self'"],
+          formAction: ["'self'"],
           frameAncestors: ["'none'"],
         },
       },
+      // Keep X-Frame-Options aligned with CSP frame-ancestors 'none'.
+      frameguard: { action: 'deny' },
+      strictTransportSecurity: { maxAge: 63_072_000, includeSubDomains: true, preload: true },
+      crossOriginOpenerPolicy: { policy: 'same-origin' },
+      crossOriginResourcePolicy: { policy: 'same-origin' },
       crossOriginEmbedderPolicy: false,
       referrerPolicy: { policy: 'no-referrer' },
+      dnsPrefetchControl: { allow: false },
     }),
   );
+
+  // Authenticated and credential-bearing responses must never be stored by
+  // browsers or shared caches. Public catalog GETs stay cacheable.
+  app.use((request: Request, response: Response, next: () => void) => {
+    const isCredentialRoute =
+      request.path.startsWith(`/${appConfig.apiPrefix}/auth/`) ||
+      request.path.startsWith('/auth/') ||
+      request.path.startsWith(`/${appConfig.apiPrefix}/contact`) ||
+      request.path.startsWith('/contact');
+
+    if (typeof request.headers.authorization === 'string' || isCredentialRoute) {
+      response.setHeader('Cache-Control', 'no-store');
+      response.setHeader('Pragma', 'no-cache');
+    }
+
+    next();
+  });
 
   app.useBodyParser('json', {
     limit: appConfig.bodyLimit,

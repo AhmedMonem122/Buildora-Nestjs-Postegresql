@@ -19,7 +19,7 @@ import {
 } from '@nestjs/swagger';
 import type { AuthenticatedUser } from '../../common/auth/authenticated-user.interface.js';
 import { CurrentUser } from '../../common/auth/current-user.decorator.js';
-import { StorageService } from './storage.service.js';
+import { MAX_STORAGE_FILE_SIZE, StorageService } from './storage.service.js';
 
 @ApiTags('Storage')
 @ApiBearerAuth()
@@ -28,7 +28,12 @@ export class StorageController {
   constructor(private readonly service: StorageService) {}
 
   @Post('upload')
-  @UseInterceptors(FileInterceptor('file'))
+  @UseInterceptors(
+    FileInterceptor('file', {
+      // Reject oversized or multipart-flooding payloads before buffering them in memory.
+      limits: { fileSize: MAX_STORAGE_FILE_SIZE, files: 1, fields: 5, parts: 10 },
+    }),
+  )
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({ summary: 'Upload a file (private, user-scoped)' })
   @ApiCreatedResponse({ description: 'Storage path of the uploaded file' })

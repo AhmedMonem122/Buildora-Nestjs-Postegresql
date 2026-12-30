@@ -19,7 +19,7 @@ type SupabaseStorageClient = {
   };
 };
 
-const MAX_FILE_SIZE = 10 * 1024 * 1024;
+export const MAX_STORAGE_FILE_SIZE = 10 * 1024 * 1024;
 const ALLOWED_MIME = new Set<string>([
   'application/pdf',
   'image/png',
@@ -27,6 +27,36 @@ const ALLOWED_MIME = new Set<string>([
   'image/webp',
   'text/plain',
 ]);
+
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+/**
+ * The multipart Content-Type is client-controlled, so the declared MIME type
+ * alone is not trusted: the leading bytes must match the claimed format.
+ * This blocks HTML/SVG/script payloads disguised as images or PDFs.
+ */
+function hasValidSignature(buffer: Buffer, mimetype: string): boolean {
+  switch (mimetype) {
+    case 'application/pdf':
+      return buffer.subarray(0, 5).toString('latin1') === '%PDF-';
+    case 'image/png':
+      return buffer.length >= PNG_SIGNATURE.length && buffer.subarray(0, 8).equals(PNG_SIGNATURE);
+    case 'image/jpeg':
+      return (
+        buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff
+      );
+    case 'image/webp':
+      return (
+        buffer.length >= 12 &&
+        buffer.subarray(0, 4).toString('latin1') === 'RIFF' &&
+        buffer.subarray(8, 12).toString('latin1') === 'WEBP'
+      );
+    case 'text/plain':
+      return !buffer.includes(0);
+    default:
+      return false;
+  }
+}
 
 @Injectable()
 export class StorageService {
@@ -68,11 +98,17 @@ export class StorageService {
     if (!file || !file.buffer) {
       throw new BadRequestException({ code: 'BAD_REQUEST', message: 'A file is required.' });
     }
-    if (file.size > MAX_FILE_SIZE) {
+    if (file.size > MAX_STORAGE_FILE_SIZE || file.buffer.length > MAX_STORAGE_FILE_SIZE) {
       throw new BadRequestException({ code: 'PAYLOAD_TOO_LARGE', message: 'File exceeds the maximum size.' });
     }
     if (!ALLOWED_MIME.has(file.mimetype)) {
       throw new BadRequestException({ code: 'BAD_REQUEST', message: 'File type is not allowed.' });
+    }
+    if (!hasValidSignature(file.buffer, file.mimetype)) {
+      throw new BadRequestException({
+        code: 'BAD_REQUEST',
+        message: 'File content does not match its declared type.',
+      });
     }
 
     const client = this.ensureClient();
