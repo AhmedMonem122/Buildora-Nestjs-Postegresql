@@ -40,6 +40,18 @@ describe('StorageService', () => {
         data: { signedUrl: 'https://supabase.test/signed/abc' },
       })),
       remove: vi.fn(async () => ({ error: null })),
+      list: vi.fn(async () => ({
+        error: null,
+        data: [
+          {
+            name: '01900000-0000-7000-8000-000000000001-invoice.pdf',
+            id: 'obj-1',
+            updated_at: '2026-12-30T18:00:00.000Z',
+            metadata: { size: 2048, mimetype: 'application/pdf' },
+          },
+          { name: 'folder-placeholder', id: null, metadata: null },
+        ],
+      })),
     };
     fakeClient = {
       storage: {
@@ -161,6 +173,25 @@ describe('StorageService', () => {
     await expect(service.remove(USER_ID, 'users/other/secret.pdf')).rejects.toBeInstanceOf(
       BadRequestException,
     );
+  });
+
+  it('lists user files with clean display names and skips folders', async () => {
+    const service = new StorageService();
+    const files = await service.listFiles(USER_ID);
+    expect(fakeClient.storage.from().list).toHaveBeenCalledWith(`users/${USER_ID}/`, {
+      limit: 100,
+      offset: 0,
+      sortBy: { column: 'updated_at', order: 'desc' },
+    });
+    expect(files).toEqual([
+      {
+        path: `users/${USER_ID}/01900000-0000-7000-8000-000000000001-invoice.pdf`,
+        name: 'invoice.pdf',
+        size: 2048,
+        mimetype: 'application/pdf',
+        updatedAt: '2026-12-30T18:00:00.000Z',
+      },
+    ]);
   });
 
   it('throws ServiceUnavailable when Supabase is not configured', async () => {

@@ -165,7 +165,7 @@ export class ProductService {
       include: { additionalCategories: true },
     });
 
-    return rows.map((row) => toResponse(row as unknown as ProductRow));
+    return rows.map((row) => toResponse(row));
   }
 
   /** Published products with active offers from active vendors, for public browsing. */
@@ -214,7 +214,7 @@ export class ProductService {
       include: PUBLIC_PRODUCT_INCLUDE,
     });
 
-    return rows.map((row) => toPublicProduct(row as unknown as PublishedProductRow));
+    return rows.map((row) => toPublicProduct(row));
   }
 
   async findPublishedOne(id: string): Promise<PublicProductDto> {

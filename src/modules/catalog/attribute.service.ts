@@ -77,7 +77,7 @@ export class AttributeService {
       include: { options: { orderBy: [{ label: 'asc' }, { id: 'asc' }] } },
     });
 
-    return rows.map((row) => toResponse(row as unknown as AttributeRow));
+    return rows.map((row) => toResponse(row));
   }
 
   async findOne(id: string): Promise<AttributeResponseDto> {

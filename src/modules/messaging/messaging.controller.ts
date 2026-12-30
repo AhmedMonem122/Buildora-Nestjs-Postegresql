@@ -25,6 +25,7 @@ import { SendMessageDto } from './dto/send-message.dto.js';
 import { ConversationResponseDto } from './dto/conversation-response.dto.js';
 import { MessageResponseDto } from './dto/message-response.dto.js';
 import { ParticipantResponseDto } from './dto/participant-response.dto.js';
+import { MessagingContactDto } from './dto/messaging-contact.dto.js';
 
 @ApiTags('Messaging')
 @ApiBearerAuth()
@@ -48,6 +49,15 @@ export class MessagingController {
   @ApiOkResponse({ type: ConversationResponseDto, isArray: true })
   async list(@CurrentUser() user: AuthenticatedUser): Promise<ConversationResponseDto[]> {
     return this.service.listConversations(user.userId);
+  }
+
+  @Get('contacts')
+  @ApiOperation({
+    summary: 'List messageable contacts (vendors and, for vendors, their customers)',
+  })
+  @ApiOkResponse({ type: MessagingContactDto, isArray: true })
+  async contacts(@CurrentUser() user: AuthenticatedUser): Promise<MessagingContactDto[]> {
+    return this.service.listContacts(user.userId);
   }
 
   @Get(':id')

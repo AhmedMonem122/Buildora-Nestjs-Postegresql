@@ -21,4 +21,19 @@ export class ConversationResponseDto {
 
   @ApiPropertyOptional()
   unreadCount?: number;
+
+  @ApiPropertyOptional({
+    nullable: true,
+    description: 'Display name of the other party in a DIRECT conversation (vendor or user name).',
+  })
+  counterpartName?: string | null;
+
+  @ApiPropertyOptional({ enum: ['vendor', 'user'], nullable: true })
+  counterpartKind?: 'vendor' | 'user' | null;
+
+  @ApiPropertyOptional({
+    nullable: true,
+    description: 'Vendor id for vendor counterparts, user id otherwise.',
+  })
+  counterpartId?: string | null;
 }

@@ -77,7 +77,7 @@ export class NotificationService {
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     });
 
-    return rows.map((row) => toResponse(row as unknown as NotificationRow));
+    return rows.map((row) => toResponse(row));
   }
 
   async markRead(userId: string, notificationId: string): Promise<NotificationResponseDto> {

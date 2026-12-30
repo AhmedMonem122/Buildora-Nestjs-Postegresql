@@ -119,7 +119,7 @@ export class ProductVariantService {
       orderBy: [{ isDefault: 'desc' }, { createdAt: 'asc' }],
       include: { values: true },
     });
-    return rows.map((row) => toResponse(row as unknown as VariantRow));
+    return rows.map((row) => toResponse(row));
   }
 
   async findOne(productId: string, variantId: string): Promise<VariantResponseDto> {

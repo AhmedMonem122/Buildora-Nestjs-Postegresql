@@ -1,5 +1,6 @@
 import type { PrismaService } from '../../infrastructure/database/prisma.service.js';
 import type { PlatformAuthorizationService } from '../../common/auth/platform-authorization.service.js';
+import type { StorageService } from '../storage/storage.service.js';
 import type { UpdateUserDto } from './dto/update-user.dto.js';
 import { UserService } from './user.service.js';
 
@@ -25,6 +26,7 @@ describe('UserService', () => {
     findUnique: MockFn;
     update: MockFn;
     listPermissions: MockFn;
+    remove: MockFn;
   } {
     const findUnique = vi
       .fn()
@@ -36,8 +38,10 @@ describe('UserService', () => {
     const listRoleKeys = vi.fn().mockResolvedValue([]);
     const prisma = { user: { findUnique, update } } as unknown as PrismaService;
     const platformAuthorization = { listPermissions, listRoleKeys } as unknown as PlatformAuthorizationService;
+    const remove = vi.fn().mockResolvedValue(undefined);
+    const storage = { remove } as unknown as StorageService;
 
-    return { service: new UserService(prisma, platformAuthorization), findUnique, update, listPermissions };
+    return { service: new UserService(prisma, platformAuthorization, storage), findUnique, update, listPermissions, remove };
   }
 
   it('returns only the documented profile fields', async () => {
@@ -116,5 +120,43 @@ describe('UserService', () => {
       response: expect.objectContaining({ code: 'VALIDATION_ERROR' }),
     });
     expect(update).not.toHaveBeenCalled();
+  });
+
+  it('deletes the previous uploaded avatar after the new one is saved', async () => {
+    const oldAvatar = 'users/user-id/01900000-0000-7000-8000-000000000001-old.png';
+    const newAvatar = 'users/user-id/01900000-0000-7000-8000-000000000002-new.png';
+    const { service, update, remove } = buildService({
+      foundUser: { ...profile, avatarUrl: oldAvatar },
+      updatedUser: { ...profile, avatarUrl: newAvatar },
+    });
+
+    await service.updateProfile('user-id', { avatarUrl: newAvatar });
+
+    expect(update).toHaveBeenCalled();
+    expect(remove).toHaveBeenCalledWith('user-id', oldAvatar);
+  });
+
+  it('does not delete anything when the avatar is unchanged', async () => {
+    const avatar = 'users/user-id/01900000-0000-7000-8000-000000000002-new.png';
+    const { service, remove } = buildService({
+      foundUser: { ...profile, avatarUrl: avatar },
+      updatedUser: { ...profile, avatarUrl: avatar },
+    });
+
+    await service.updateProfile('user-id', { avatarUrl: avatar });
+
+    expect(remove).not.toHaveBeenCalled();
+  });
+
+  it('rejects a storage path that belongs to another user', async () => {
+    const { service, update, remove } = buildService();
+
+    await expect(
+      service.updateProfile('user-id', {
+        avatarUrl: 'users/other-user/01900000-0000-7000-8000-000000000002-avatar.png',
+      }),
+    ).rejects.toMatchObject({ status: 400, response: expect.objectContaining({ code: 'BAD_REQUEST' }) });
+    expect(update).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
   });
 });

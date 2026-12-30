@@ -440,8 +440,13 @@ Implemented across the codebase:
 - **Storage uploads:** private Supabase bucket, per-user path prefix with traversal
   protection, short-lived signed URLs (60–3600s), MIME allow-list, 10 MB limit enforced
   by Multer before buffering, and magic-byte signature checks so HTML/SVG payloads
-  cannot masquerade as images or PDFs.
-- **Payments:** Stripe webhook raw-body signature verification (constant-time compare)
+  cannot masquerade as images or PDFs. Replaced avatars are deleted automatically and
+  `GET /storage/files` lets clients list their persisted objects.
+- **Messaging:** contacts directory (`GET /conversations/contacts`) exposes only names
+  and stable `vendor:`/`user:` keys; raw participant IDs are never surfaced to clients.
+  `POST /conversations` accepts `vendorId` or `userId`, resolves the vendor to its active
+  owner/earliest active member server-side, reuses an existing direct thread, and returns
+  the counterpart name in the conversation response.
   and idempotent event persistence; mock provider for local development.
 - **Logging/errors:** structured logs with redaction of authorization headers, cookies,
   passwords, and tokens; safe error envelope with request ids, no stack traces.
@@ -475,6 +480,8 @@ Current coverage focuses on the foundation:
 - Global exception filter (validation errors, Prisma errors, hidden internals, sent headers).
 - Rate-limit service (window reset, limit enforcement, remaining count).
 - Health service (liveness, readiness success/failure).
+- User avatar storage-path validation and replaced-avatar cleanup.
+- Messaging: contacts, vendor-targeted participant resolution, direct-thread reuse, counterpart mapping.
 - E2E: health endpoints, request-id propagation, rate-limit headers, standard error envelope.
 
 Tests never call real Stripe, Brevo, or Supabase APIs. Provider adapters will be mocked.

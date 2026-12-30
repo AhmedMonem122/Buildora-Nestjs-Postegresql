@@ -76,7 +76,7 @@ export class VendorListingService {
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     });
 
-    return rows.map((row) => toResponse(row as unknown as ListingRow));
+    return rows.map((row) => toResponse(row));
   }
 
   async findOne(vendorId: string, listingId: string): Promise<VendorListingResponseDto> {

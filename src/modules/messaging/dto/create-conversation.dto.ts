@@ -3,11 +3,17 @@ import { IsArray, IsOptional, IsString, IsUUID, MaxLength, ValidateNested } from
 import { Type } from 'class-transformer';
 
 class ParticipantDto {
-  @ApiProperty()
+  @ApiPropertyOptional({
+    description: 'Target user. Omit when addressing a vendor directly with `vendorId`.',
+  })
+  @IsOptional()
   @IsUUID('7')
-  userId!: string;
+  userId?: string;
 
-  @ApiPropertyOptional()
+  @ApiPropertyOptional({
+    description:
+      'Vendor context. When `userId` is omitted the backend resolves the vendor contact person.',
+  })
   @IsOptional()
   @IsUUID('7')
   vendorId?: string;

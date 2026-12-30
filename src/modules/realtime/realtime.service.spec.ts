@@ -13,10 +13,7 @@ const hoisted = vi.hoisted(() => ({
     send: vi.fn().mockResolvedValue(undefined),
   },
   mockClient: {
-    channel: vi.fn().mockReturnValue(undefined as unknown as {
-      httpSend: ReturnType<typeof vi.fn>;
-      send: ReturnType<typeof vi.fn>;
-    }),
+    channel: vi.fn().mockReturnValue(undefined),
     removeChannel: vi.fn(),
   },
 }));

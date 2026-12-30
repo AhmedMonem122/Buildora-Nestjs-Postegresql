@@ -15,9 +15,42 @@ type SupabaseStorageClient = {
         expiresInSeconds: number,
       ) => Promise<{ error?: { message: string } | null; data?: { signedUrl?: string } | null }>;
       remove: (paths: string[]) => Promise<{ error?: { message: string } | null }>;
+      list: (
+        path: string,
+        options?: {
+          limit?: number;
+          offset?: number;
+          sortBy?: { column: string; order: 'asc' | 'desc' };
+        },
+      ) => Promise<{
+        error?: { message: string } | null;
+        data?: Array<{
+          name: string;
+          id?: string | null;
+          updated_at?: string | null;
+          created_at?: string | null;
+          metadata?: { size?: number; mimetype?: string } | null;
+        }> | null;
+      }>;
     };
   };
 };
+
+/** A file owned by the user, as listed from Supabase Storage. */
+export interface StorageFile {
+  path: string;
+  name: string;
+  size: number;
+  mimetype: string | null;
+  updatedAt: string | null;
+}
+
+/** True when `value` is a storage path inside the given user's own prefix. */
+export function isUserStoragePath(userId: string, value: string): boolean {
+  return value.startsWith(`users/${userId}/`) && !value.includes('..');
+}
+
+const UPLOAD_NAME_PREFIX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-/i;
 
 export const MAX_STORAGE_FILE_SIZE = 10 * 1024 * 1024;
 const ALLOWED_MIME = new Set<string>([
@@ -153,5 +186,34 @@ export class StorageService {
     if (result.error) {
       throw new BadRequestException({ code: 'BAD_REQUEST', message: result.error.message });
     }
+  }
+
+  /**
+   * Lists the user's uploaded objects so the UI can show the real, persisted
+   * inventory instead of a per-tab list. Folder placeholders (no id) are skipped.
+   */
+  async listFiles(userId: string): Promise<StorageFile[]> {
+    const client = this.ensureClient();
+    const prefix = this.userPrefix(userId);
+
+    const result = await client.storage.from(this.bucket).list(prefix, {
+      limit: 100,
+      offset: 0,
+      sortBy: { column: 'updated_at', order: 'desc' },
+    });
+
+    if (result.error) {
+      throw new BadRequestException({ code: 'BAD_REQUEST', message: result.error.message });
+    }
+
+    return (result.data ?? [])
+      .filter((item) => Boolean(item.id))
+      .map((item) => ({
+        path: prefix + item.name,
+        name: item.name.replace(UPLOAD_NAME_PREFIX, '') || item.name,
+        size: item.metadata?.size ?? 0,
+        mimetype: item.metadata?.mimetype ?? null,
+        updatedAt: item.updated_at ?? null,
+      }));
   }
 }

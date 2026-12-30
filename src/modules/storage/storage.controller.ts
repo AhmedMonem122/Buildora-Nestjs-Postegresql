@@ -20,6 +20,7 @@ import {
 import type { AuthenticatedUser } from '../../common/auth/authenticated-user.interface.js';
 import { CurrentUser } from '../../common/auth/current-user.decorator.js';
 import { MAX_STORAGE_FILE_SIZE, StorageService } from './storage.service.js';
+import { StorageFileDto } from './dto/storage-file.dto.js';
 
 @ApiTags('Storage')
 @ApiBearerAuth()
@@ -45,6 +46,13 @@ export class StorageController {
       user.userId,
       file as { buffer?: Buffer; size: number; mimetype: string; originalname?: string },
     );
+  }
+
+  @Get('files')
+  @ApiOperation({ summary: 'List the files owned by the authenticated user' })
+  @ApiOkResponse({ type: StorageFileDto, isArray: true })
+  async files(@CurrentUser() user: AuthenticatedUser): Promise<StorageFileDto[]> {
+    return this.service.listFiles(user.userId);
   }
 
   @Get('signed-url')

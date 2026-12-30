@@ -360,10 +360,11 @@ export function validateEnvironment(config: Record<string, unknown>): Environmen
   });
 
   const pushError = (message: string): void => {
-    errors.push({
+    const error = Object.assign(new Error(message), {
       property: message,
       constraints: { required: message },
-    });
+    }) as unknown as ValidationError;
+    errors.push(error);
   };
 
   if (validatedConfig.AUTH_SESSION_ABSOLUTE_TTL_DAYS < validatedConfig.AUTH_REFRESH_IDLE_TTL_DAYS) {

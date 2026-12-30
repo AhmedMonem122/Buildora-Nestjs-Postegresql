@@ -30,7 +30,7 @@ describe('RfqService', () => {
     const service = harness(prisma);
 
     await expect(
-      service.submitQuote(userB, rfqId, { vendorId, price: 10 } as any),
+      service.submitQuote(userB, rfqId, { vendorId, price: 10 }),
     ).rejects.toMatchObject({ response: { code: 'FORBIDDEN' } });
   });
 
@@ -43,7 +43,7 @@ describe('RfqService', () => {
     const service = harness(prisma);
 
     await expect(
-      service.submitQuote(userB, rfqId, { vendorId, price: 10 } as any),
+      service.submitQuote(userB, rfqId, { vendorId, price: 10 }),
     ).rejects.toMatchObject({ response: { code: 'BAD_REQUEST' } });
   });
 
